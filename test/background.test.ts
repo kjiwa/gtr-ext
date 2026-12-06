@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { createBackground, type BackgroundDeps } from "../src/background";
 import { TransloadError, type TransloadOptions, type TransloadResult } from "../src/transload";
-import { INTERRUPTED_MESSAGE, TRANSFERS_KEY, type Transfer } from "../src/transfers";
+import { INTERRUPTED_MESSAGE, SEALS_KEY, TRANSFERS_KEY, type Seals, type Transfer } from "../src/transfers";
 import { fakeExt, type FakeExt } from "./fake-ext";
 
 const NOW = Date.parse("2026-01-01T00:00:00Z");
@@ -10,6 +10,7 @@ const READY = { enabled: true, proxyBase: "https://proxy.example.com", secret: "
 const TAKEOUT = "https://takeout.google.com/takeout/download?j=abc";
 
 type TransloadFn = BackgroundDeps["transload"];
+type PutManifestFn = BackgroundDeps["putManifest"];
 type Job = Parameters<TransloadFn>[1];
 
 interface Harness {
@@ -18,9 +19,10 @@ interface Harness {
   clock: { now: number };
   intervals: { callback: () => void; ms: number; cleared: boolean }[];
   transfers: () => Record<string, Transfer>;
+  seals: () => Seals;
 }
 
-function harness(transloadFn: TransloadFn, initial: Record<string, unknown> = { ...READY }): Harness {
+function harness(transloadFn: TransloadFn, initial: Record<string, unknown> = { ...READY }, putManifest: PutManifestFn = async () => undefined): Harness {
   const fake = fakeExt(initial);
   const clock = { now: NOW };
   const intervals: Harness["intervals"] = [];
@@ -28,6 +30,7 @@ function harness(transloadFn: TransloadFn, initial: Record<string, unknown> = { 
   const bg = createBackground({
     ext: fake.api,
     transload: transloadFn,
+    putManifest,
     now: () => clock.now,
     setInterval: (callback, ms) => {
       intervals.push({ callback, ms, cleared: false });
@@ -38,7 +41,7 @@ function harness(transloadFn: TransloadFn, initial: Record<string, unknown> = { 
     },
     randomId: () => `t${(counter += 1)}`,
   });
-  return { fake, bg, clock, intervals, transfers: () => (fake.store[TRANSFERS_KEY] ?? {}) as Record<string, Transfer> };
+  return { fake, bg, clock, intervals, transfers: () => (fake.store[TRANSFERS_KEY] ?? {}) as Record<string, Transfer>, seals: () => (fake.store[SEALS_KEY] ?? {}) as Seals };
 }
 
 const RESULT: TransloadResult = { bytes: 2048, blocks: 1, durationMs: 2000 };
@@ -225,6 +228,17 @@ describe("transfers", () => {
     expect(transfers()["t1"]?.phase).toBe("done");
   });
 
+  it("records the resolved name of a copy that fails after naming", async () => {
+    const { bg, transfers } = harness(async (_config, job) => {
+      if (typeof job.blobName === "function") {
+        job.blobName('attachment; filename="real.zip"');
+      }
+      throw new TransloadError("too_large", "Too large.");
+    });
+    await bg.onCreated({ id: 1, url: TAKEOUT });
+    expect(transfers()["t1"]).toMatchObject({ phase: "failed", name: "real.zip" });
+  });
+
   it("records two concurrent downloads independently", async () => {
     const gates = [deferred(), deferred()];
     let next = 0;
@@ -287,5 +301,75 @@ describe("keepalive", () => {
     gates[1]!.resolve();
     await second;
     expect(intervals[0]?.cleared).toBe(true);
+  });
+});
+
+describe("sealing", () => {
+  const key = "20261204T222025Z";
+  const name = `takeout-${key}-1-001.zip`;
+  const done: Transfer = { id: "a", name, phase: "done", bytesDone: 5, bytesTotal: 5, startedAt: 1 };
+  const initial = { ...READY, [TRANSFERS_KEY]: { a: done } };
+
+  it("uploads the manifest of the export and records it as sealed, keeping the worker alive", async () => {
+    const calls: Parameters<PutManifestFn>[] = [];
+    const gate = deferred();
+    const { bg, seals, intervals } = harness(succeeding(), initial, async (...args) => {
+      calls.push(args);
+      await gate.promise;
+    });
+    bg.onMessage({ type: "seal", key });
+    bg.onMessage({ type: "seal", key });
+    await until(() => calls.length === 1);
+    expect(seals()[key]?.phase).toBe("pending");
+    expect(intervals[0]?.cleared).toBe(false);
+    gate.resolve();
+    await until(() => seals()[key]?.phase === "sealed");
+    expect(calls).toHaveLength(1);
+    expect(calls[0]?.slice(0, 3)).toEqual([{ proxyBase: READY.proxyBase, secret: READY.secret, containerSasUrl: SAS, accessTier: "" }, key, [{ name, size: 5 }]]);
+    await until(() => intervals[0]!.cleared);
+  });
+
+  it("records the failure so the seal can be retried", async () => {
+    let attempts = 0;
+    const { bg, seals } = harness(succeeding(), initial, async () => {
+      if ((attempts += 1) === 1) {
+        throw new TransloadError("proxy_unreachable", "Could not reach the proxy.");
+      }
+    });
+    bg.onMessage({ type: "seal", key });
+    await until(() => seals()[key]?.phase === "failed");
+    expect(seals()[key]?.error).toBe("Could not reach the proxy.");
+    bg.onMessage({ type: "seal", key });
+    await until(() => seals()[key]?.phase === "sealed");
+  });
+
+  it("hides unexpected error details", async () => {
+    const { bg, seals } = harness(succeeding(), initial, async () => {
+      throw new Error("https://leak.example/?sig=1");
+    });
+    bg.onMessage({ type: "seal", key });
+    await until(() => seals()[key]?.phase === "failed");
+    expect(JSON.stringify(seals())).not.toContain("leak");
+  });
+
+  it("does not upload an incomplete export", async () => {
+    let called = false;
+    const { bg, seals } = harness(succeeding(), { ...READY, [TRANSFERS_KEY]: { a: { ...done, phase: "failed" } } }, async () => {
+      called = true;
+    });
+    bg.onMessage({ type: "seal", key });
+    await bg.onWake();
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    expect(called).toBe(false);
+    expect(seals()).toEqual({});
+  });
+
+  it("dismisses and removes entries on request", async () => {
+    const unknown: Transfer = { ...done, id: "x", name: "download", phase: "failed" };
+    const { bg, transfers } = harness(succeeding(), { ...READY, [TRANSFERS_KEY]: { a: done, x: unknown } });
+    bg.onMessage({ type: "dismiss", id: "x" });
+    await until(() => !("x" in transfers()));
+    bg.onMessage({ type: "removeExport", key });
+    await until(() => !("a" in transfers()));
   });
 });

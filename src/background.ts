@@ -3,12 +3,13 @@ import { formatBytes } from "./ui/format";
 import { isReady, loadConfig, type Config } from "./config";
 import { resolveFilename } from "./filename";
 import { isTakeoutUrl } from "./protocol/takeout";
-import { transload, TransloadError, type TransloadResult } from "./transload";
+import { putManifest, transload, TransloadError, type TransloadConfig, type TransloadResult } from "./transload";
 import { TransferStore, type TransferPatch } from "./transfers";
 
 export interface BackgroundDeps {
   ext: ExtApi;
   transload: typeof transload;
+  putManifest: typeof putManifest;
   now: () => number;
   setInterval: (callback: () => void, ms: number) => unknown;
   clearInterval: (handle: unknown) => void;
@@ -34,13 +35,24 @@ function toTransloadError(error: unknown): TransloadError {
   return error instanceof TransloadError ? error : new TransloadError("protocol_error", "The transfer failed unexpectedly. Start the download again in Google Takeout.");
 }
 
-function isCancelMessage(message: unknown): message is { type: "cancel"; id: string } {
-  const candidate = message as { type?: unknown; id?: unknown } | null;
-  return candidate?.type === "cancel" && typeof candidate.id === "string";
+type Message = { type: "cancel" | "dismiss"; id: string } | { type: "seal" | "removeExport"; key: string } | { type: "clearFinished" };
+
+function isMessage(message: unknown): message is Message {
+  const candidate = message as { type?: unknown; id?: unknown; key?: unknown } | null;
+  switch (candidate?.type) {
+    case "cancel":
+    case "dismiss":
+      return typeof candidate.id === "string";
+    case "seal":
+    case "removeExport":
+      return typeof candidate.key === "string";
+    default:
+      return candidate?.type === "clearFinished";
+  }
 }
 
-function isClearFinishedMessage(message: unknown): boolean {
-  return (message as { type?: unknown } | null)?.type === "clearFinished";
+function transloadConfig(config: Config): TransloadConfig {
+  return { proxyBase: config.proxyBase, secret: config.secret, containerSasUrl: config.sasUrl, accessTier: config.accessTier };
 }
 
 export function createBackground(deps: BackgroundDeps) {
@@ -48,6 +60,7 @@ export function createBackground(deps: BackgroundDeps) {
   const store = new TransferStore(api.storage.local, deps.now);
   const controllers = new Map<string, AbortController>();
   let keepalive: unknown;
+  let sealing = 0;
   let lastSetupNotice = -Infinity;
 
   // A restarted worker has lost its in-flight copies, so earlier entries are stale before any event is handled.
@@ -58,7 +71,7 @@ export function createBackground(deps: BackgroundDeps) {
   }
 
   function stopKeepaliveIfIdle(): void {
-    if (controllers.size === 0 && keepalive !== undefined) {
+    if (controllers.size === 0 && sealing === 0 && keepalive !== undefined) {
       deps.clearInterval(keepalive);
       keepalive = undefined;
     }
@@ -108,12 +121,12 @@ export function createBackground(deps: BackgroundDeps) {
     const onProgress = (bytesDone: number, bytesTotal: number): void => {
       void store.update(id, progressPatch(state, bytesDone, bytesTotal)).catch(() => undefined);
     };
-    return deps.transload({ proxyBase: config.proxyBase, secret: config.secret, containerSasUrl: config.sasUrl, accessTier: config.accessTier }, { takeoutUrl: url, cookie, blobName }, { signal, onProgress });
+    return deps.transload(transloadConfig(config), { takeoutUrl: url, cookie, blobName }, { signal, onProgress });
   }
 
   async function finishFailed(id: string, name: string, error: unknown): Promise<void> {
     const failure = toTransloadError(error);
-    const details = { error: { code: failure.code, message: failure.message } };
+    const details = { name, error: { code: failure.code, message: failure.message } };
     if (failure.code === "aborted") {
       await store.finish(id, "cancelled", details);
       await notify(`gtr-${id}`, "Takeout transfer cancelled", name);
@@ -144,6 +157,31 @@ export function createBackground(deps: BackgroundDeps) {
     }
   }
 
+  async function uploadManifest(key: string): Promise<void> {
+    const snapshot = await store.beginSeal(key);
+    if (!snapshot) {
+      return;
+    }
+    try {
+      await deps.putManifest(transloadConfig(await loadConfig(api)), key, snapshot.files);
+      await store.finishSeal(key, snapshot);
+    } catch (error) {
+      await store.failSeal(key, error instanceof TransloadError ? error.message : "Sealing failed unexpectedly. Try again.");
+    }
+  }
+
+  async function sealExport(key: string): Promise<void> {
+    await ready;
+    sealing += 1;
+    startKeepalive();
+    try {
+      await uploadManifest(key);
+    } finally {
+      sealing -= 1;
+      stopKeepaliveIfIdle();
+    }
+  }
+
   async function onCreated(item: DownloadItemInfo): Promise<void> {
     await ready;
     const config = await loadConfig(api);
@@ -159,10 +197,25 @@ export function createBackground(deps: BackgroundDeps) {
   }
 
   function onMessage(message: unknown): void {
-    if (isCancelMessage(message)) {
-      controllers.get(message.id)?.abort();
-    } else if (isClearFinishedMessage(message)) {
-      void store.clearFinished();
+    if (!isMessage(message)) {
+      return;
+    }
+    switch (message.type) {
+      case "cancel":
+        controllers.get(message.id)?.abort();
+        break;
+      case "dismiss":
+        void store.dismiss(message.id);
+        break;
+      case "seal":
+        void sealExport(message.key);
+        break;
+      case "removeExport":
+        void store.removeExport(message.key);
+        break;
+      case "clearFinished":
+        void store.clearFinished();
+        break;
     }
   }
 
@@ -174,7 +227,7 @@ export function createBackground(deps: BackgroundDeps) {
 }
 
 if (ext) {
-  const background = createBackground({ ext, transload, now: Date.now, setInterval: (callback, ms) => setInterval(callback, ms), clearInterval: (handle) => clearInterval(handle as ReturnType<typeof setInterval>), randomId: () => crypto.randomUUID() });
+  const background = createBackground({ ext, transload, putManifest, now: Date.now, setInterval: (callback, ms) => setInterval(callback, ms), clearInterval: (handle) => clearInterval(handle as ReturnType<typeof setInterval>), randomId: () => crypto.randomUUID() });
   ext.downloads.onCreated.addListener(background.onCreated);
   ext.runtime.onMessage.addListener(background.onMessage);
   ext.runtime.onStartup.addListener(background.onWake);

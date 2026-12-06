@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { INTERRUPTED_MESSAGE, TransferStore, TRANSFERS_KEY, type Transfer } from "../src/transfers";
+import { clearableIds, exportKey, INTERRUPTED_MESSAGE, SEAL_INTERRUPTED_MESSAGE, SEALS_KEY, summarizeExports, TransferStore, TRANSFERS_KEY, type Seals, type Transfer } from "../src/transfers";
 import { fakeExt } from "./fake-ext";
 
 function setup(initial: Record<string, unknown> = {}): { store: TransferStore; raw: () => Record<string, Transfer>; clock: { now: number } } {
@@ -62,7 +62,7 @@ describe("TransferStore", () => {
     }
     await store.update("b", { phase: "copying" });
     await store.finish("a", "done");
-    await store.finish("c", "cancelled");
+    await store.finish("c", "done");
     await store.clearFinished();
     expect(Object.keys(raw()).sort()).toEqual(["b", "d"]);
   });
@@ -86,5 +86,189 @@ describe("TransferStore", () => {
     clock.now += 10;
     await store.create("new", "new");
     expect((await store.list()).map((transfer) => transfer.id)).toEqual(["new", "old"]);
+  });
+});
+
+const KEY = "20261204T222025Z";
+const part = (index: string): string => `takeout-${KEY}-${index}.zip`;
+
+function entry(id: string, name: string, overrides: Partial<Transfer> = {}): Transfer {
+  return { id, name, phase: "done", bytesDone: 10, bytesTotal: 10, startedAt: 1, ...overrides };
+}
+
+function summary(transfers: Transfer[], seals: Seals = {}) {
+  return summarizeExports(transfers, seals)[0]!;
+}
+
+describe("exportKey", () => {
+  it.each([
+    [part("1-001"), KEY],
+    [`takeout-${KEY}-001.tgz`, KEY],
+    ["download", undefined],
+    ["takeout-2026-12-04T22-20-25-000Z.bin", undefined],
+    [`manifests/takeout-${KEY}.json`, undefined],
+  ])("reads %s", (name, key) => {
+    expect(exportKey(name)).toBe(key);
+  });
+});
+
+describe("summarizeExports", () => {
+  it("lists a finished export with its exact files and totals", () => {
+    const result = summary([entry("b", part("1-002"), { bytesTotal: 30 }), entry("a", part("1-001"))]);
+    expect(result).toMatchObject({ key: KEY, state: "open", blocker: undefined, fileCount: 2, totalBytes: 40 });
+    expect(result.files).toEqual([
+      { name: part("1-001"), size: 10 },
+      { name: part("1-002"), size: 30 },
+    ]);
+  });
+
+  it("orders exports newest first and ignores names outside any export", () => {
+    const older = entry("a", "takeout-20261015T032157Z-1-001.zip");
+    expect(summarizeExports([older, entry("b", part("1-001")), entry("c", "photo.jpg")], {}).map((item) => item.key)).toEqual([KEY, "20261015T032157Z"]);
+  });
+
+  it("counts a retried file once, taking the latest attempt", () => {
+    const result = summary([entry("a", part("1-001"), { phase: "failed", startedAt: 1 }), entry("b", part("1-001"), { startedAt: 2 })]);
+    expect(result).toMatchObject({ blocker: undefined, fileCount: 1, totalBytes: 10 });
+  });
+
+  it.each(["failed", "cancelled", "interrupted"] as const)("blocks when the latest attempt of a file is %s", (phase) => {
+    const result = summary([entry("a", part("1-001"), { startedAt: 1 }), entry("b", part("1-001"), { phase, startedAt: 2 }), entry("c", part("1-002"))]);
+    expect(result).toMatchObject({ blocker: { kind: "unfinished", count: 1 }, fileCount: 1 });
+  });
+
+  it.each(["starting", "copying", "committing"] as const)("blocks while any attempt is %s, even one since retried", (phase) => {
+    const result = summary([entry("a", part("1-001"), { phase, startedAt: 1 }), entry("b", part("1-001"), { startedAt: 2 })]);
+    expect(result.blocker).toEqual({ kind: "active", count: 1 });
+  });
+
+  it.each(["starting", "copying", "committing", "failed", "cancelled", "interrupted"] as const)("blocks every export on an unfinished %s download with an unknown name", (phase) => {
+    expect(summary([entry("a", part("1-001")), entry("x", "download", { phase })]).blocker).toEqual({ kind: "unknown" });
+  });
+
+  it("blocks every export on a starting download, whose name is provisional", () => {
+    const other = entry("x", "takeout-20261015T032157Z-1-001.zip", { phase: "starting" });
+    expect(summarizeExports([entry("a", part("1-001")), other], {}).find((item) => item.key === KEY)?.blocker).toEqual({ kind: "unknown" });
+  });
+
+  it("ignores a finished download with an unrelated name", () => {
+    expect(summary([entry("a", part("1-001")), entry("x", "photo.jpg")]).blocker).toBeUndefined();
+  });
+
+  it("reports missing part numbers within each group", () => {
+    const names = [part("1-002"), part("3-001"), part("3-004")];
+    expect(summary(names.map((name, index) => entry(`t${index}`, name))).blocker).toEqual({ kind: "gaps", parts: ["1-001", "3-002", "3-003"] });
+  });
+
+  it("reports missing parts of names without a group, and accepts unnumbered groups", () => {
+    expect(summary([entry("a", `takeout-${KEY}-002.zip`)]).blocker).toEqual({ kind: "gaps", parts: ["001"] });
+    expect(summary([entry("a", part("1-001")), entry("b", part("5-001"))]).blocker).toBeUndefined();
+  });
+
+  it("is sealed only while the seal covers every attempt", () => {
+    const files = [{ name: part("1-001"), size: 10 }];
+    const seals: Seals = { [KEY]: { phase: "sealed", files, ids: ["a"] } };
+    expect(summary([entry("a", part("1-001"))], seals).state).toBe("sealed");
+    const again = summary([entry("a", part("1-001")), entry("b", part("1-001"), { startedAt: 2 })], seals);
+    expect(again).toMatchObject({ state: "open", blocker: undefined, fileCount: 1 });
+  });
+
+  it("keeps the files of an earlier seal after their entries are gone", () => {
+    const seals: Seals = {
+      [KEY]: {
+        phase: "sealed",
+        files: [
+          { name: part("1-001"), size: 10 },
+          { name: part("1-002"), size: 20 },
+        ],
+        ids: ["a", "b"],
+      },
+    };
+    const result = summary([entry("c", part("1-002"), { bytesTotal: 25 })], seals);
+    expect(result).toMatchObject({ state: "open", fileCount: 2, totalBytes: 35 });
+    expect(summary([entry("c", part("1-002"), { phase: "failed" })], seals).blocker).toEqual({ kind: "unfinished", count: 1 });
+  });
+
+  it("reports a pending seal and the error of a failed one", () => {
+    const base = { files: [], ids: [] };
+    expect(summary([entry("a", part("1-001"))], { [KEY]: { ...base, phase: "pending" } }).state).toBe("pending");
+    expect(summary([entry("a", part("1-001"))], { [KEY]: { ...base, phase: "failed", error: "boom" } })).toMatchObject({ state: "open", error: "boom" });
+  });
+});
+
+describe("clearableIds", () => {
+  it("keeps entries of unsealed exports and unfinished downloads with unknown names", () => {
+    const transfers = [entry("a", part("1-001")), entry("b", part("1-002"), { phase: "failed" }), entry("x", "download", { phase: "failed" }), entry("y", "photo.jpg"), entry("z", "download", { phase: "copying" })];
+    expect(clearableIds(transfers, {})).toEqual(["y"]);
+  });
+
+  it("releases the entries of a sealed export", () => {
+    expect(clearableIds([entry("a", part("1-001"))], { [KEY]: { phase: "sealed", files: [{ name: part("1-001"), size: 10 }], ids: ["a"] } })).toEqual(["a"]);
+  });
+});
+
+describe("TransferStore seals", () => {
+  const table = (...entries: Transfer[]) => ({ [TRANSFERS_KEY]: Object.fromEntries(entries.map((item) => [item.id, item])) });
+
+  function seals(fake: Record<string, unknown>): Seals {
+    return (fake[SEALS_KEY] ?? {}) as Seals;
+  }
+
+  function sealStore(initial: Record<string, unknown>) {
+    const fake = fakeExt(initial);
+    return { fake, store: new TransferStore(fake.api.storage.local) };
+  }
+
+  it("begins a seal once and records the outcome", async () => {
+    const { fake, store } = sealStore(table(entry("a", part("1-001"))));
+    const [first, second] = await Promise.all([store.beginSeal(KEY), store.beginSeal(KEY)]);
+    expect(first).toEqual({ files: [{ name: part("1-001"), size: 10 }], ids: ["a"] });
+    expect(second).toBeUndefined();
+    expect(seals(fake.store)[KEY]?.phase).toBe("pending");
+    await store.finishSeal(KEY, first!);
+    expect(seals(fake.store)[KEY]).toEqual({ phase: "sealed", ...first });
+    expect(await store.beginSeal(KEY)).toBeUndefined();
+  });
+
+  it("allows a retry after a failed seal and keeps the earlier files", async () => {
+    const files = [{ name: part("1-001"), size: 10 }];
+    const { fake, store } = sealStore({ ...table(entry("b", part("1-001"))), [SEALS_KEY]: { [KEY]: { phase: "sealed", files, ids: ["a"] } } });
+    await store.beginSeal(KEY);
+    await store.failSeal(KEY, "boom");
+    expect(seals(fake.store)[KEY]).toMatchObject({ phase: "failed", error: "boom", files });
+    expect(await store.beginSeal(KEY)).toBeDefined();
+  });
+
+  it("refuses to seal a blocked or unknown export", async () => {
+    const { fake, store } = sealStore(table(entry("a", part("1-001"), { phase: "failed" })));
+    expect(await store.beginSeal(KEY)).toBeUndefined();
+    expect(await store.beginSeal("20200101T000000Z")).toBeUndefined();
+    expect(seals(fake.store)).toEqual({});
+  });
+
+  it("fails a seal left pending by a restart", async () => {
+    const { fake, store } = sealStore({ [SEALS_KEY]: { [KEY]: { phase: "pending", files: [], ids: [] } } });
+    await store.markInterrupted();
+    expect(seals(fake.store)[KEY]).toMatchObject({ phase: "failed", error: SEAL_INTERRUPTED_MESSAGE });
+  });
+
+  it("clearFinished keeps what sealing depends on", async () => {
+    const { fake, store } = sealStore(table(entry("a", part("1-001")), entry("x", "download", { phase: "failed" }), entry("y", "photo.jpg")));
+    await store.clearFinished();
+    expect(Object.keys(fake.store[TRANSFERS_KEY] as object).sort()).toEqual(["a", "x"]);
+  });
+
+  it("dismisses only an unfinished download with an unknown name", async () => {
+    const { fake, store } = sealStore(table(entry("a", part("1-001"), { phase: "failed" }), entry("x", "download", { phase: "failed" }), entry("z", "download", { phase: "copying" })));
+    for (const id of ["a", "x", "z", "missing"]) {
+      await store.dismiss(id);
+    }
+    expect(Object.keys(fake.store[TRANSFERS_KEY] as object).sort()).toEqual(["a", "z"]);
+  });
+
+  it("removes the finished entries of one export", async () => {
+    const { fake, store } = sealStore(table(entry("a", part("1-001")), entry("b", part("1-002"), { phase: "copying" }), entry("c", "takeout-20261015T032157Z-1-001.zip")));
+    await store.removeExport(KEY);
+    expect(Object.keys(fake.store[TRANSFERS_KEY] as object).sort()).toEqual(["b", "c"]);
   });
 });

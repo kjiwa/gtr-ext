@@ -3,8 +3,8 @@ import { describeConnectionResult, proxyOriginPattern, testConnection } from "..
 import { formatBytes, formatSpeed } from "../src/ui/format";
 import { sasExpiryNotice } from "../src/ui/sas-notice";
 import { firstProblem } from "../src/ui/setup";
-import { hasFinished, phaseLabel, progressFraction, sortTransfers, toTransferView } from "../src/ui/transfers-view";
-import type { Transfer } from "../src/transfers";
+import { exportTitle, phaseLabel, progressFraction, sortTransfers, toExportView, toTransferView } from "../src/ui/transfers-view";
+import type { ExportSummary, Transfer } from "../src/transfers";
 
 const NOW = Date.parse("2026-01-01T00:00:00Z");
 
@@ -46,9 +46,10 @@ describe("transfers view", () => {
     expect(input[0]?.id).toBe("old");
   });
 
-  it("detects finished transfers only when one is terminal", () => {
-    expect(hasFinished([transfer()])).toBe(false);
-    expect(hasFinished([transfer(), transfer({ phase: "failed" })])).toBe(true);
+  it("offers dismissal only for an unfinished download with an unknown name", () => {
+    expect(toTransferView(transfer({ phase: "failed", name: "download" }), NOW).dismissable).toBe(true);
+    expect(toTransferView(transfer({ phase: "done", name: "download" }), NOW).dismissable).toBe(false);
+    expect(toTransferView(transfer({ phase: "failed", name: "takeout-20261204T222025Z-1-001.zip" }), NOW).dismissable).toBe(false);
   });
 
   it("shows size, speed and percent while copying", () => {
@@ -67,6 +68,42 @@ describe("transfers view", () => {
     const interrupted = toTransferView(transfer({ phase: "interrupted", error: { code: "interrupted", message: "Restarted." } }), NOW);
     expect(interrupted.errorText).toBe("Restarted.");
     expect(toTransferView(transfer({ phase: "cancelled" }), NOW).errorText).toBeUndefined();
+  });
+});
+
+describe("export view", () => {
+  const base: ExportSummary = { key: "20261204T222025Z", state: "open", blocker: undefined, error: undefined, active: false, fileCount: 7, totalBytes: 189.7e9, files: [], ids: [] };
+
+  it("titles an export by its creation time and falls back to the stamp", () => {
+    expect(exportTitle(base.key)).toContain("2026");
+    expect(exportTitle("20261399T999999Z")).toBe("Export 20261399T999999Z");
+  });
+
+  it("shows count and size and enables sealing when nothing blocks", () => {
+    expect(toExportView(base)).toMatchObject({ countText: "7 files copied", sizeText: "176.7 GiB in total", sealLabel: "Seal", sealDisabled: false, removable: true });
+    expect(toExportView(base).noteText).toContain("Google Takeout");
+    expect(toExportView({ ...base, fileCount: 1 }).countText).toBe("1 file copied");
+  });
+
+  it.each([
+    [{ kind: "active", count: 2 }, "Wait for 2 files to finish copying."],
+    [{ kind: "unfinished", count: 1 }, "Download 1 unfinished file again."],
+    [{ kind: "unknown" }, "A download with an unknown file name is unfinished."],
+    [{ kind: "gaps", parts: ["1-002", "3-001"] }, "Missing parts: 1-002, 3-001. Download them first."],
+  ] as const)("explains the blocker %o", (blocker, text) => {
+    const view = toExportView({ ...base, blocker: blocker as ExportSummary["blocker"] });
+    expect(view.sealDisabled).toBe(true);
+    expect(view.noteText).toContain(text);
+  });
+
+  it("disables sealing while pending and once sealed", () => {
+    expect(toExportView({ ...base, state: "pending" })).toMatchObject({ stateLabel: "Sealing", sealLabel: "Seal", sealDisabled: true, removable: false });
+    expect(toExportView({ ...base, state: "sealed" })).toMatchObject({ stateLabel: "Sealed", sealLabel: "Sealed", sealDisabled: true, removable: false });
+  });
+
+  it("keeps sealing enabled after a failure and offers no removal while copying", () => {
+    expect(toExportView({ ...base, error: "boom" })).toMatchObject({ errorText: "boom", sealDisabled: false });
+    expect(toExportView({ ...base, active: true }).removable).toBe(false);
   });
 });
 

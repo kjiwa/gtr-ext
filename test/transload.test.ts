@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { buildRelayUrl } from "../src/protocol/azure";
-import { commitBlockList, planBlocks, probe, stageBlock, transload, TransloadError, type Block, type Target, type TransloadErrorCode } from "../src/transload";
+import { commitBlockList, planBlocks, probe, putManifest, stageBlock, transload, TransloadError, type Block, type Target, type TransloadErrorCode } from "../src/transload";
 import type { FetchFn } from "../src/retry";
 import vectors from "../test/vectors.json";
 
@@ -389,5 +389,39 @@ describe("transload", () => {
   it("rejects a plain-http proxy URL", async () => {
     const { fetchFn } = proxyAndAzure(1);
     await expect(transload({ ...CONFIG, proxyBase: "http://proxy.example.com" }, JOB, { fetch: fetchFn, now: () => NOW, retry })).rejects.toThrow(/https/);
+  });
+});
+
+describe("putManifest", () => {
+  const key = "20261204T222025Z";
+  const files = [{ name: `takeout-${key}-1-001.zip`, size: 18680190142 }];
+
+  it("PUTs the manifest as one Hot block blob under manifests/", async () => {
+    const { fetchFn, calls } = fakeFetch(() => new Response(null, { status: 201 }));
+    await putManifest({ ...CONFIG, accessTier: "Archive" }, key, files, { fetch: fetchFn, now: () => NOW, retry });
+    expect(calls).toHaveLength(1);
+    const call = calls[0]!;
+    expect(call.method).toBe("PUT");
+    expect(call.url).toBe(`https://proxy.example.com/azure/gtrtest/takeouts/manifests/takeout-${key}.json?${new URL(SAS).search.slice(1)}`);
+    expect(call.headers).toMatchObject({ authorization: `Bearer ${SECRET}`, "x-ms-version": "2021-08-06", "x-ms-blob-type": "BlockBlob", "x-ms-access-tier": "Hot", "content-type": "application/json" });
+    expect(call.body).toBe(`{"blobs":[{"name":"takeout-${key}-1-001.zip","size":18680190142}]}`);
+  });
+
+  it("retries a 503", async () => {
+    let failures = 1;
+    const { fetchFn, calls } = fakeFetch(() => new Response(null, { status: failures-- > 0 ? 503 : 201 }));
+    await putManifest(CONFIG, key, files, { fetch: fetchFn, now: () => NOW, retry });
+    expect(calls).toHaveLength(2);
+  });
+
+  it("maps a rejected upload", async () => {
+    const { fetchFn } = fakeFetch(() => azureXml(403, "AuthorizationPermissionMismatch"));
+    await expect(putManifest(CONFIG, key, files, { fetch: fetchFn, now: () => NOW, retry })).rejects.toMatchObject({ code: "azure_rejected", message: "Azure returned HTTP 403 (AuthorizationPermissionMismatch) while uploading the manifest." });
+  });
+
+  it("rejects an expired SAS before any request", async () => {
+    const { fetchFn, calls } = fakeFetch(() => new Response(null, { status: 201 }));
+    expect(await codeOf(putManifest(CONFIG, key, files, { fetch: fetchFn, now: () => Date.parse("2026-01-03T00:00:00Z"), retry }))).toBe("sas_expired");
+    expect(calls).toHaveLength(0);
   });
 });
