@@ -1,4 +1,4 @@
-import { isDismissable, isTerminal, type ExportSummary, type SealBlocker, type Transfer, type TransferPhase } from "../transfers";
+import { isDismissable, isTerminal, RESTART_STEP, type ExportSummary, type SealRefusal, type Transfer, type TransferPhase } from "../transfers";
 import { formatBytes, formatDateTime, formatSpeed } from "./format";
 
 export interface TransferView {
@@ -25,8 +25,11 @@ export interface ExportView {
   sizeText: string;
   noteText: string | undefined;
   errorText: string | undefined;
+  statusText: string;
   sealLabel: string;
-  sealDisabled: boolean;
+  fileCount: number;
+  countField: boolean;
+  sealable: boolean;
   removable: boolean;
 }
 
@@ -92,7 +95,7 @@ export function toTransferView(transfer: Transfer, now: number, exportsListed = 
     percent: fraction === undefined ? undefined : Math.round(fraction * 100),
     sizeText: sizeText(transfer),
     speedText: speedText(transfer, now),
-    errorText: failure ? (transfer.error?.message ?? "The transfer did not finish. Start the download again in Google Takeout.") : undefined,
+    errorText: failure ? (transfer.error?.message ?? `The transfer did not finish. ${RESTART_STEP}`) : undefined,
     cancellable: !isTerminal(transfer.phase),
     dismissable: isDismissable(transfer),
     blockNote: exportsListed && isDismissable(transfer) ? "Blocks sealing. Download this file again, then dismiss it." : undefined,
@@ -100,10 +103,10 @@ export function toTransferView(transfer: Transfer, now: number, exportsListed = 
 }
 
 const STATE_LABELS: Record<ExportSummary["state"], string> = { open: "Not sealed", pending: "Sealing", sealed: "Sealed" };
-const SEAL_HINT = "Check the count and size against Google Takeout before sealing. Sealing lets older exports be pruned.";
+const SEAL_HINT = "Enter the number of files Google Takeout lists for this export. Seal turns on when it matches the files copied. Sealing lets older exports be pruned.";
 const STAMP = /^(\d{4})(\d{2})(\d{2})T(\d{2})(\d{2})(\d{2})Z$/;
 
-function files(count: number): string {
+export function files(count: number): string {
   return count === 1 ? "1 file" : `${count} files`;
 }
 
@@ -115,23 +118,25 @@ export function exportTitle(key: string): string {
 function destinationText(destinations: readonly string[]): string {
   const quoted = destinations.map((destination) => `"${destination}"`).join(", ");
   if (destinations.length > 1) {
-    return `These files are in different containers: ${quoted}. Download the ones outside the container in settings again.`;
+    return `These files are in different containers: ${quoted}. Download the ones outside the container in settings again, or choose Remove from list and start over.`;
   }
-  return `These files went to ${quoted}, not the container in settings. Restore that SAS URL, or download them again.`;
+  return `These files went to ${quoted}, not the container in settings. Restore that SAS URL, or choose Remove from list and download them again.`;
 }
 
-function blockerText(blocker: SealBlocker): string {
-  switch (blocker.kind) {
+export function refusalText(refusal: SealRefusal): string {
+  switch (refusal.kind) {
+    case "count":
+      return `The count entered was ${refusal.listed}, but ${files(refusal.copied)} ${refusal.copied === 1 ? "is" : "are"} copied. Check the count in Google Takeout, then seal again.`;
     case "active":
-      return `Wait for ${files(blocker.count)} to finish copying.`;
+      return `Wait for ${files(refusal.count)} to finish copying.`;
     case "unfinished":
-      return `Download ${blocker.count} unfinished ${blocker.count === 1 ? "file" : "files"} again.`;
+      return `Download ${refusal.count} unfinished ${refusal.count === 1 ? "file" : "files"} again.`;
     case "unknown":
       return "A download with an unknown file name is unfinished. Wait for it, or download that file again and dismiss it.";
     case "destination":
-      return destinationText(blocker.destinations);
+      return destinationText(refusal.destinations);
     case "gaps":
-      return `Missing parts: ${blocker.parts.join(", ")}. Download them first.`;
+      return `Missing parts: ${refusal.parts.join(", ")}. Download them first.`;
   }
 }
 
@@ -139,7 +144,16 @@ function noteText(summary: ExportSummary): string | undefined {
   if (summary.state !== "open") {
     return undefined;
   }
-  return summary.blocker ? blockerText(summary.blocker) : SEAL_HINT;
+  return summary.blocker ? refusalText(summary.blocker) : SEAL_HINT;
+}
+
+export function listedCount(typed: string): number | undefined {
+  const digits = typed.trim();
+  return /^\d+$/.test(digits) ? Number(digits) : undefined;
+}
+
+export function sealEnabled(view: Pick<ExportView, "sealable" | "fileCount">, typed: string): boolean {
+  return view.sealable && listedCount(typed) === view.fileCount;
 }
 
 export function toExportView(summary: ExportSummary): ExportView {
@@ -152,16 +166,19 @@ export function toExportView(summary: ExportSummary): ExportView {
     countText: `${files(summary.fileCount)} copied`,
     sizeText: `${formatBytes(summary.totalBytes)} in total`,
     noteText: noteText(summary),
-    errorText: open ? summary.error : undefined,
+    errorText: open && !summary.blocker ? summary.error : undefined,
+    statusText: (open ? summary.error : undefined) ?? STATE_LABELS[summary.state],
     sealLabel: summary.state === "sealed" ? "Sealed" : "Seal",
-    sealDisabled: !open || summary.blocker !== undefined,
+    fileCount: summary.fileCount,
+    countField: open,
+    sealable: open && summary.blocker === undefined,
     removable: open && !summary.active,
   };
 }
 
 export interface Rendered {
   transfers: readonly Pick<TransferView, "id" | "name" | "phase" | "phaseLabel">[];
-  exports: readonly Pick<ExportView, "key" | "title" | "stateLabel" | "errorText">[];
+  exports: readonly Pick<ExportView, "key" | "title" | "statusText">[];
 }
 
 function transferChange(before: Rendered, after: Rendered): string | undefined {
@@ -171,10 +188,9 @@ function transferChange(before: Rendered, after: Rendered): string | undefined {
 }
 
 function sealChange(before: Rendered, after: Rendered): string | undefined {
-  const state = (view: Rendered["exports"][number]): string => view.errorText ?? view.stateLabel;
-  const states = new Map(before.exports.map((view) => [view.key, state(view)]));
-  const changed = after.exports.find((view) => states.has(view.key) && states.get(view.key) !== state(view));
-  return changed && `${changed.title}: ${state(changed)}`;
+  const states = new Map(before.exports.map((view) => [view.key, view.statusText]));
+  const changed = after.exports.find((view) => states.has(view.key) && states.get(view.key) !== view.statusText);
+  return changed && `${changed.title}: ${changed.statusText}`;
 }
 
 // One message per render: a second write to the live region would replace the first.

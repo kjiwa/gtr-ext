@@ -1,12 +1,14 @@
 import { ext, type DownloadItemInfo, type ExtApi } from "./browser";
 import { formatBytes } from "./ui/format";
-import { isReady, loadConfig, validateConfig, type Config } from "./config";
+import { loadConfig, validateConfig, type Config } from "./config";
 import { resolveFilename } from "./filename";
 import { isTakeoutUrl } from "./protocol/takeout";
 import { containerDestination } from "./sas";
 import { putManifest, transload, TransloadError, type TransloadConfig, type TransloadResult } from "./transload";
-import { TransferStore, type TransferPatch } from "./transfers";
+import type { Message } from "./messages";
+import { RESTART_STEP, TransferStore, type SealRefusal, type SealSnapshot, type TransferPatch } from "./transfers";
 import { firstProblem } from "./ui/setup";
+import { exportTitle, files, refusalText } from "./ui/transfers-view";
 
 export interface BackgroundDeps {
   ext: ExtApi;
@@ -34,22 +36,21 @@ function summarize(result: TransloadResult): string {
 }
 
 function toTransloadError(error: unknown): TransloadError {
-  return error instanceof TransloadError ? error : new TransloadError("protocol_error", "The transfer failed unexpectedly. Start the download again in Google Takeout.");
+  return error instanceof TransloadError ? error : new TransloadError("protocol_error", `The transfer failed unexpectedly. ${RESTART_STEP}`);
 }
 
-type Message = { type: "cancel" | "dismiss"; id: string } | { type: "seal" | "removeExport"; key: string } | { type: "clearFinished" };
-
 function isMessage(message: unknown): message is Message {
-  const candidate = message as { type?: unknown; id?: unknown; key?: unknown } | null;
+  const candidate = message as { type?: unknown; id?: unknown; key?: unknown; listed?: unknown } | null;
   switch (candidate?.type) {
     case "cancel":
     case "dismiss":
       return typeof candidate.id === "string";
     case "seal":
+      return typeof candidate.key === "string" && typeof candidate.listed === "number";
     case "removeExport":
       return typeof candidate.key === "string";
     default:
-      return candidate?.type === "clearFinished";
+      return candidate?.type === "clearFinished" || candidate?.type === "wake";
   }
 }
 
@@ -83,13 +84,13 @@ export function createBackground(deps: BackgroundDeps) {
     await api.notifications.create(id, { type: "basic", iconUrl: api.runtime.getURL(ICON_PATH), title, message }).catch(() => undefined);
   }
 
-  async function notifyIncompleteSetup(): Promise<void> {
+  async function notifyIncompleteSetup(problem: string): Promise<void> {
     const at = deps.now();
     if (at - lastSetupNotice < SETUP_NOTICE_INTERVAL_MS) {
       return;
     }
     lastSetupNotice = at;
-    await notify(SETUP_NOTICE_ID, "Takeout transfer not started", "GTR is on but setup is incomplete. Open the extension settings.");
+    await notify(SETUP_NOTICE_ID, "Takeout transfer not started", `${problem} Open the extension settings to finish setup.`);
   }
 
   async function discardDownload(id: number): Promise<void> {
@@ -159,35 +160,74 @@ export function createBackground(deps: BackgroundDeps) {
     }
   }
 
-  async function uploadManifest(key: string): Promise<void> {
-    const config = await loadConfig(api);
-    const snapshot = await store.beginSeal(key, containerDestination(config.sasUrl));
-    if (!snapshot) {
-      return;
-    }
-    const problem = firstProblem(validateConfig(config, deps.now()));
-    if (problem !== undefined) {
-      await store.failSeal(key, `${problem} Check the extension settings, then seal again.`);
-      return;
-    }
-    try {
-      await deps.putManifest(transloadConfig(config), key, snapshot.files);
-      await store.finishSeal(key, snapshot);
-    } catch (error) {
-      await store.failSeal(key, error instanceof TransloadError ? error.message : "Sealing failed unexpectedly. Try again.");
+  async function notifySeal(key: string, title: string, detail: string): Promise<void> {
+    await notify(`gtr-seal-${key}`, title, `${exportTitle(key)}: ${detail}`);
+  }
+
+  // The notification is the only report left when storage refuses the record.
+  async function failSeal(key: string, reason: string): Promise<void> {
+    await store.failSeal(key, reason).catch(() => undefined);
+    await notifySeal(key, "Export not sealed", reason);
+  }
+
+  // The popup derives blockers itself; only a count it cannot see is recorded.
+  async function refuseSeal(key: string, refusal: SealRefusal): Promise<void> {
+    if (refusal.kind === "count") {
+      await failSeal(key, refusalText(refusal));
+    } else {
+      await notifySeal(key, "Export not sealed", refusalText(refusal));
     }
   }
 
-  async function sealExport(key: string): Promise<void> {
-    await ready;
+  async function uploadManifest(key: string, config: Config, snapshot: SealSnapshot): Promise<void> {
+    const problem = firstProblem(validateConfig(config, deps.now()));
+    if (problem !== undefined) {
+      await failSeal(key, `${problem} Check the extension settings, then seal again.`);
+      return;
+    }
+    await deps.putManifest(transloadConfig(config), key, snapshot.files);
+    await store.finishSeal(key, snapshot);
+    await notifySeal(key, "Export sealed", `${files(snapshot.files.length)}.`);
+  }
+
+  async function startSeal(key: string, listed: number): Promise<void> {
+    const config = await loadConfig(api);
+    const start = await store.beginSeal(key, listed, containerDestination(config.sasUrl));
+    if (!start) {
+      return;
+    }
+    if ("refusal" in start) {
+      await refuseSeal(key, start.refusal);
+    } else {
+      await uploadManifest(key, config, start.snapshot);
+    }
+  }
+
+  async function sealExport(key: string, listed: number): Promise<void> {
     sealing += 1;
     startKeepalive();
     try {
-      await uploadManifest(key);
+      await ready;
+      await startSeal(key, listed);
+    } catch (error) {
+      await failSeal(key, error instanceof TransloadError ? error.message : "Sealing failed unexpectedly. Open the popup and try again.");
     } finally {
       sealing -= 1;
       stopKeepaliveIfIdle();
     }
+  }
+
+  // With no seal running, a pending record is one whose outcome could not be written.
+  async function recoverSeals(): Promise<void> {
+    await ready;
+    if (sealing === 0) {
+      await store.failPendingSeals();
+    }
+  }
+
+  async function removeExport(key: string): Promise<void> {
+    const config = await loadConfig(api);
+    await store.removeExport(key, containerDestination(config.sasUrl));
   }
 
   async function onCreated(item: DownloadItemInfo): Promise<void> {
@@ -197,8 +237,9 @@ export function createBackground(deps: BackgroundDeps) {
     if (!config.enabled || !isTakeoutUrl(url)) {
       return;
     }
-    if (!isReady(config, deps.now())) {
-      await notifyIncompleteSetup();
+    const problem = firstProblem(validateConfig(config, deps.now()));
+    if (problem !== undefined) {
+      await notifyIncompleteSetup(problem);
       return;
     }
     await handleTakeoutDownload(item, url, config);
@@ -216,13 +257,16 @@ export function createBackground(deps: BackgroundDeps) {
         void store.dismiss(message.id);
         break;
       case "seal":
-        void sealExport(message.key);
+        void sealExport(message.key, message.listed);
         break;
       case "removeExport":
-        void store.removeExport(message.key);
+        void removeExport(message.key);
         break;
       case "clearFinished":
         void store.clearFinished();
+        break;
+      case "wake":
+        void recoverSeals().catch(() => undefined);
         break;
     }
   }

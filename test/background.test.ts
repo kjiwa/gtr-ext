@@ -6,7 +6,7 @@ import { fakeExt, type FakeExt } from "./fake-ext";
 
 const NOW = Date.parse("2026-01-01T00:00:00Z");
 const SAS = "https://gtrtest.blob.core.windows.net/takeouts?sp=racw&se=2026-01-02T00%3A00%3A00Z&sig=SIG%3D";
-const READY = { enabled: true, proxyBase: "https://proxy.example.com", secret: "s3cret", sasUrl: SAS };
+const READY = { enabled: true, proxyBase: "https://proxy.example.com", secret: "A".repeat(43), sasUrl: SAS };
 const TAKEOUT = "https://takeout.google.com/takeout/download?j=abc";
 
 type TransloadFn = BackgroundDeps["transload"];
@@ -104,7 +104,7 @@ describe("interception", () => {
     await bg.onCreated({ id: 2, url: TAKEOUT });
     expect(fake.cancelled).toEqual([]);
     expect(fake.notices).toHaveLength(1);
-    expect(fake.notices[0]?.message).toBe("GTR is on but setup is incomplete. Open the extension settings.");
+    expect(fake.notices[0]?.message).toBe("Enter the shared secret, or generate one. Open the extension settings to finish setup.");
     clock.now += 60_000;
     await bg.onCreated({ id: 3, url: TAKEOUT });
     expect(fake.notices).toHaveLength(2);
@@ -129,7 +129,7 @@ describe("transfers", () => {
     expect(fake.erased).toEqual([7]);
     expect(fake.cookieUrls).toEqual([TAKEOUT]);
     expect(seen.job).toMatchObject({ takeoutUrl: TAKEOUT, cookie: "SID=1; HSID=2" });
-    expect(transfers()["t1"]).toMatchObject({ id: "t1", name: "real.zip", phase: "done", bytesDone: 2048, bytesTotal: 2048, finishedAt: NOW });
+    expect(transfers()["t1"]).toMatchObject({ id: "t1", name: "real.zip", phase: "done", bytesDone: 2048, bytesTotal: 2048 });
     expect(fake.notices.map((notice) => notice.id)).toEqual(["gtr-t1", "gtr-t1"]);
     expect(fake.notices[0]?.message).toBe("Copying takeout-001.zip to Azure.");
     expect(fake.notices[1]).toMatchObject({ title: "Takeout transfer complete", message: "real.zip: 2.0 KiB in 2 s (1.0 KiB/s)", iconUrl: "chrome-extension://fake/logo192.png" });
@@ -317,8 +317,8 @@ describe("sealing", () => {
       calls.push(args);
       await gate.promise;
     });
-    bg.onMessage({ type: "seal", key });
-    bg.onMessage({ type: "seal", key });
+    bg.onMessage({ type: "seal", key, listed: 1 });
+    bg.onMessage({ type: "seal", key, listed: 1 });
     await until(() => calls.length === 1);
     expect(seals()[key]?.phase).toBe("pending");
     expect(intervals[0]?.cleared).toBe(false);
@@ -329,17 +329,95 @@ describe("sealing", () => {
     await until(() => intervals[0]!.cleared);
   });
 
+  it("notifies when the export is sealed", async () => {
+    const { fake, bg } = harness(succeeding(), initial);
+    bg.onMessage({ type: "seal", key, listed: 1 });
+    await until(() => fake.notices.length === 1);
+    expect(fake.notices[0]).toMatchObject({ id: `gtr-seal-${key}`, title: "Export sealed" });
+    expect(fake.notices[0]?.message).toMatch(/: 1 file\.$/);
+  });
+
+  it("refuses a count that does not match, and says why", async () => {
+    let called = false;
+    const { fake, bg, seals } = harness(succeeding(), initial, async () => {
+      called = true;
+    });
+    bg.onMessage({ type: "seal", key, listed: 2 });
+    await until(() => fake.notices.length === 1);
+    expect(seals()[key]).toMatchObject({ phase: "failed", error: "The count entered was 2, but 1 file is copied. Check the count in Google Takeout, then seal again." });
+    expect(fake.notices[0]).toMatchObject({ title: "Export not sealed" });
+    expect(called).toBe(false);
+  });
+
+  function failingSealWrites(fake: FakeExt, allowed: number): { restore: () => void } {
+    const set = fake.api.storage.local.set;
+    let writes = 0;
+    fake.api.storage.local.set = async (items) => {
+      if (SEALS_KEY in items && (writes += 1) > allowed) {
+        throw new Error("quota");
+      }
+      await set(items);
+    };
+    return { restore: () => void (fake.api.storage.local.set = set) };
+  }
+
+  it.each([
+    ["the seal cannot start", 0],
+    ["the outcome cannot be recorded", 1],
+  ])("notifies when %s", async (_name, allowed) => {
+    const { fake, bg, intervals } = harness(succeeding(), initial);
+    await bg.onWake();
+    failingSealWrites(fake, allowed);
+    bg.onMessage({ type: "seal", key, listed: 1 });
+    await until(() => fake.notices.some((notice) => notice.title === "Export not sealed"));
+    await until(() => intervals[0]!.cleared);
+  });
+
+  it("fails a seal left pending by a lost write when the popup next opens", async () => {
+    const { fake, bg, seals } = harness(succeeding(), initial);
+    await bg.onWake();
+    const writes = failingSealWrites(fake, 1);
+    bg.onMessage({ type: "seal", key, listed: 1 });
+    await until(() => fake.notices.length === 1);
+    expect(seals()[key]?.phase).toBe("pending");
+    writes.restore();
+    bg.onMessage({ type: "wake" });
+    await until(() => seals()[key]?.phase === "failed");
+  });
+
+  it("leaves a running seal alone when the popup opens", async () => {
+    const gate = deferred();
+    const { bg, seals } = harness(succeeding(), initial, async () => gate.promise);
+    bg.onMessage({ type: "seal", key, listed: 1 });
+    bg.onMessage({ type: "wake" });
+    await until(() => seals()[key]?.phase === "pending");
+    bg.onMessage({ type: "wake" });
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    expect(seals()[key]?.phase).toBe("pending");
+    gate.resolve();
+    await until(() => seals()[key]?.phase === "sealed");
+  });
+
+  it("ignores a seal message without a count", async () => {
+    const { bg, seals } = harness(succeeding(), initial);
+    bg.onMessage({ type: "seal", key });
+    await bg.onWake();
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    expect(seals()).toEqual({});
+  });
+
   it("records the failure so the seal can be retried", async () => {
     let attempts = 0;
-    const { bg, seals } = harness(succeeding(), initial, async () => {
+    const { fake, bg, seals } = harness(succeeding(), initial, async () => {
       if ((attempts += 1) === 1) {
         throw new TransloadError("proxy_unreachable", "Could not reach the proxy.");
       }
     });
-    bg.onMessage({ type: "seal", key });
+    bg.onMessage({ type: "seal", key, listed: 1 });
     await until(() => seals()[key]?.phase === "failed");
     expect(seals()[key]?.error).toBe("Could not reach the proxy.");
-    bg.onMessage({ type: "seal", key });
+    await until(() => fake.notices.some((notice) => notice.title === "Export not sealed" && notice.message.endsWith("Could not reach the proxy.")));
+    bg.onMessage({ type: "seal", key, listed: 1 });
     await until(() => seals()[key]?.phase === "sealed");
   });
 
@@ -347,21 +425,22 @@ describe("sealing", () => {
     const { bg, seals } = harness(succeeding(), initial, async () => {
       throw new Error("https://leak.example/?sig=1");
     });
-    bg.onMessage({ type: "seal", key });
+    bg.onMessage({ type: "seal", key, listed: 1 });
     await until(() => seals()[key]?.phase === "failed");
     expect(JSON.stringify(seals())).not.toContain("leak");
   });
 
   it("does not upload an incomplete export", async () => {
     let called = false;
-    const { bg, seals } = harness(succeeding(), { ...READY, [TRANSFERS_KEY]: { a: { ...done, phase: "failed" } } }, async () => {
+    const { fake, bg, seals } = harness(succeeding(), { ...READY, [TRANSFERS_KEY]: { a: { ...done, phase: "failed" } } }, async () => {
       called = true;
     });
-    bg.onMessage({ type: "seal", key });
+    bg.onMessage({ type: "seal", key, listed: 1 });
     await bg.onWake();
     await new Promise((resolve) => setTimeout(resolve, 20));
     expect(called).toBe(false);
     expect(seals()).toEqual({});
+    expect(fake.notices[0]).toMatchObject({ title: "Export not sealed", message: expect.stringContaining("Download 1 unfinished file again.") });
   });
 
   it("dismisses and removes entries on request", async () => {
@@ -391,7 +470,7 @@ describe("destination", () => {
     const { bg, seals } = harness(succeeding(), { ...READY, [TRANSFERS_KEY]: { a: { ...done, destination: "gtrtest/old" } } }, async () => {
       called = true;
     });
-    bg.onMessage({ type: "seal", key });
+    bg.onMessage({ type: "seal", key, listed: 1 });
     await bg.onWake();
     await new Promise((resolve) => setTimeout(resolve, 20));
     expect(called).toBe(false);
@@ -408,7 +487,7 @@ describe("destination", () => {
     const { bg, seals } = harness(succeeding(), { ...READY, ...settings, [TRANSFERS_KEY]: { a: { ...done, destination: "gtrtest/takeouts" } } }, async () => {
       called = true;
     });
-    bg.onMessage({ type: "seal", key });
+    bg.onMessage({ type: "seal", key, listed: 1 });
     await until(() => seals()[key]?.phase === "failed");
     expect(seals()[key]?.error).toBe(`${problem} Check the extension settings, then seal again.`);
     expect(called).toBe(false);

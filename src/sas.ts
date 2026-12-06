@@ -1,4 +1,5 @@
-const BLOB_HOST_SUFFIX = ".blob.core.windows.net";
+import { blobAccount } from "./protocol/azure";
+
 const CONTAINER_PATH = /^\/([^/]+)\/?$/;
 
 export type SasErrorCode = "invalid_url" | "not_https" | "bad_host" | "not_container" | "missing_signature" | "missing_permissions" | "expired";
@@ -32,10 +33,11 @@ function parseAccount(url: URL): string {
   if (url.protocol !== "https:") {
     throw new SasError("not_https", "The SAS URL must use https.");
   }
-  if (!url.hostname.endsWith(BLOB_HOST_SUFFIX) || url.hostname.length === BLOB_HOST_SUFFIX.length) {
+  const account = blobAccount(url);
+  if (!account) {
     throw new SasError("bad_host", "The SAS URL host must be <account>.blob.core.windows.net.");
   }
-  return url.hostname.slice(0, -BLOB_HOST_SUFFIX.length);
+  return account;
 }
 
 function parseContainer(url: URL): string {
@@ -47,8 +49,8 @@ function parseContainer(url: URL): string {
 }
 
 function requireWritePermission(permissions: string | undefined): void {
-  if (permissions !== undefined && !/[wc]/.test(permissions)) {
-    throw new SasError("missing_permissions", "The SAS URL needs write (w) or create (c) permission.");
+  if (permissions !== undefined && !permissions.includes("w")) {
+    throw new SasError("missing_permissions", "The SAS URL needs write (w) permission.");
   }
 }
 

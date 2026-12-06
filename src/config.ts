@@ -15,6 +15,8 @@ export interface Config {
 export type ConfigProblems = Partial<Record<"proxyBase" | "secret" | "sasUrl", string>>;
 
 const SECRET_BYTES = 32;
+// 43 base64url characters carry SECRET_BYTES bytes.
+const SECRET_PATTERN = /^[A-Za-z0-9_-]{43,}$/;
 const KEYS = ["enabled", "proxyBase", "secret", "sasUrl", "accessTier"];
 
 function text(value: unknown): string {
@@ -47,6 +49,13 @@ function proxyBaseProblem(proxyBase: string): string | undefined {
   return undefined;
 }
 
+function secretProblem(secret: string): string | undefined {
+  if (secret === "") {
+    return "Enter the shared secret, or generate one.";
+  }
+  return SECRET_PATTERN.test(secret) ? undefined : "The secret needs at least 43 letters, digits, - or _. Generate a new one and set it on the Worker.";
+}
+
 function sasProblem(sasUrl: string, now: number): string | undefined {
   if (sasUrl.trim() === "") {
     return "Enter the container SAS URL.";
@@ -65,7 +74,7 @@ function sasProblem(sasUrl: string, now: number): string | undefined {
 export function validateConfig(config: Config, now: number): ConfigProblems {
   const problems: ConfigProblems = {};
   const proxyBase = proxyBaseProblem(config.proxyBase);
-  const secret = config.secret === "" ? "Enter the shared secret, or generate one." : undefined;
+  const secret = secretProblem(config.secret);
   const sasUrl = sasProblem(config.sasUrl, now);
   if (proxyBase) {
     problems.proxyBase = proxyBase;

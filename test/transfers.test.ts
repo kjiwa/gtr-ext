@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { clearableIds, exportKey, INTERRUPTED_MESSAGE, SEAL_INTERRUPTED_MESSAGE, SEALS_KEY, summarizeExports, TransferStore, TRANSFERS_KEY, type Seals, type Transfer } from "../src/transfers";
+import { clearableIds, exportKey, INTERRUPTED_MESSAGE, SEAL_INTERRUPTED_MESSAGE, SEALS_KEY, summarizeExports, TransferStore, TRANSFERS_KEY, type Seals, type SealSnapshot, type Transfer } from "../src/transfers";
 import { fakeExt } from "./fake-ext";
 
 function setup(initial: Record<string, unknown> = {}): { store: TransferStore; raw: () => Record<string, Transfer>; clock: { now: number } } {
@@ -46,13 +46,12 @@ describe("TransferStore", () => {
     expect(raw()["b"]?.bytesDone).toBe(0);
   });
 
-  it("finishes with a phase, timestamp and error, and ignores later updates", async () => {
-    const { store, raw, clock } = setup();
+  it("finishes with a phase and error, and ignores later updates", async () => {
+    const { store, raw } = setup();
     await store.create("a", "a.zip");
-    clock.now += 5000;
     await store.finish("a", "failed", { error: { code: "x", message: "boom" } });
     await store.update("a", { phase: "copying" });
-    expect(raw()["a"]).toMatchObject({ phase: "failed", finishedAt: 1_005_000, error: { code: "x", message: "boom" } });
+    expect(raw()["a"]).toMatchObject({ phase: "failed", error: { code: "x", message: "boom" } });
   });
 
   it("clearFinished removes terminal transfers and keeps active ones", async () => {
@@ -78,14 +77,6 @@ describe("TransferStore", () => {
     expect(raw()["a"]).toMatchObject({ phase: "interrupted", error: { code: "interrupted", message: INTERRUPTED_MESSAGE } });
     expect(raw()["b"]?.phase).toBe("interrupted");
     expect(raw()["c"]?.phase).toBe("done");
-  });
-
-  it("lists newest first", async () => {
-    const { store, clock } = setup();
-    await store.create("old", "old");
-    clock.now += 10;
-    await store.create("new", "new");
-    expect((await store.list()).map((transfer) => transfer.id)).toEqual(["new", "old"]);
   });
 });
 
@@ -225,28 +216,35 @@ describe("TransferStore seals", () => {
 
   it("begins a seal once and records the outcome", async () => {
     const { fake, store } = sealStore(table(entry("a", part("1-001"))));
-    const [first, second] = await Promise.all([store.beginSeal(KEY), store.beginSeal(KEY)]);
-    expect(first).toEqual({ files: [{ name: part("1-001"), size: 10 }], ids: ["a"] });
+    const [first, second] = await Promise.all([store.beginSeal(KEY, 1), store.beginSeal(KEY, 1)]);
+    const snapshot = { files: [{ name: part("1-001"), size: 10 }], ids: ["a"] };
+    expect(first).toEqual({ snapshot });
     expect(second).toBeUndefined();
     expect(seals(fake.store)[KEY]?.phase).toBe("pending");
-    await store.finishSeal(KEY, first!);
-    expect(seals(fake.store)[KEY]).toEqual({ phase: "sealed", ...first });
-    expect(await store.beginSeal(KEY)).toBeUndefined();
+    await store.finishSeal(KEY, snapshot);
+    expect(seals(fake.store)[KEY]).toEqual({ phase: "sealed", ...snapshot });
+    expect(await store.beginSeal(KEY, 1)).toBeUndefined();
   });
 
   it("allows a retry after a failed seal and keeps the earlier files", async () => {
     const files = [{ name: part("1-001"), size: 10 }];
     const { fake, store } = sealStore({ ...table(entry("b", part("1-001"))), [SEALS_KEY]: { [KEY]: { phase: "sealed", files, ids: ["a"] } } });
-    await store.beginSeal(KEY);
+    await store.beginSeal(KEY, 1);
     await store.failSeal(KEY, "boom");
     expect(seals(fake.store)[KEY]).toMatchObject({ phase: "failed", error: "boom", files });
-    expect(await store.beginSeal(KEY)).toBeDefined();
+    expect(await store.beginSeal(KEY, 1)).toHaveProperty("snapshot");
   });
 
   it("refuses to seal a blocked or unknown export", async () => {
     const { fake, store } = sealStore(table(entry("a", part("1-001"), { phase: "failed" })));
-    expect(await store.beginSeal(KEY)).toBeUndefined();
-    expect(await store.beginSeal("20200101T000000Z")).toBeUndefined();
+    expect(await store.beginSeal(KEY, 0)).toEqual({ refusal: { kind: "unfinished", count: 1 } });
+    expect(await store.beginSeal("20200101T000000Z", 1)).toBeUndefined();
+    expect(seals(fake.store)).toEqual({});
+  });
+
+  it.each([0, 1, 3, Number.NaN])("refuses to seal when %s files are listed and 2 are copied", async (listed) => {
+    const { fake, store } = sealStore(table(entry("a", part("1-001")), entry("b", part("1-002"))));
+    expect(await store.beginSeal(KEY, listed)).toEqual({ refusal: { kind: "count", listed, copied: 2 } });
     expect(seals(fake.store)).toEqual({});
   });
 
@@ -318,20 +316,78 @@ describe("export destination", () => {
     const store = new TransferStore(fake.api.storage.local, () => 1);
     await store.create("a", part("1-001"), here);
     await store.finish("a", "done", { bytesTotal: 10 });
-    expect(await store.beginSeal(KEY, there)).toBeUndefined();
-    const snapshot = await store.beginSeal(KEY, here);
-    await store.finishSeal(KEY, snapshot!);
+    expect(await store.beginSeal(KEY, 1, there)).toEqual({ refusal: { kind: "destination", destinations: [here] } });
+    const start = await store.beginSeal(KEY, 1, here);
+    await store.finishSeal(KEY, (start as { snapshot: SealSnapshot }).snapshot);
     expect((fake.store[TRANSFERS_KEY] as Record<string, Transfer>)["a"]?.destination).toBe(here);
     expect((fake.store[SEALS_KEY] as Seals)[KEY]?.destination).toBe(here);
   });
 });
 
+describe("a stored seal error", () => {
+  const failed = { phase: "failed", error: "The count entered was 2.", files: [], ids: [] };
+
+  async function finishing(name: string) {
+    const fake = fakeExt({ [TRANSFERS_KEY]: { b: entry("b", "download", { phase: "copying" }) }, [SEALS_KEY]: { [KEY]: failed } });
+    await new TransferStore(fake.api.storage.local).finish("b", "done", { name, bytesTotal: 1 });
+    return (fake.store[SEALS_KEY] as Seals)[KEY]!;
+  }
+
+  it("is cleared when a file of the export finishes", async () => {
+    expect((await finishing(part("1-002"))).error).toBeUndefined();
+  });
+
+  it("stays when a file of another export finishes", async () => {
+    expect((await finishing("takeout-20261015T032157Z-1-001.zip")).error).toBe(failed.error);
+  });
+});
+
+describe("failPendingSeals", () => {
+  it("fails only the seals left pending", async () => {
+    const sealed = { phase: "sealed", files: [], ids: [] };
+    const fake = fakeExt({ [SEALS_KEY]: { [KEY]: { phase: "pending", files: [], ids: [] }, other: sealed } });
+    await new TransferStore(fake.api.storage.local).failPendingSeals();
+    expect(fake.store[SEALS_KEY]).toEqual({ [KEY]: { phase: "failed", error: SEAL_INTERRUPTED_MESSAGE, files: [], ids: [] }, other: sealed });
+  });
+});
+
 describe("removeExport", () => {
-  it("forgets the seal record with the entries", async () => {
-    const seal = { phase: "failed", files: [], ids: [] };
-    const fake = fakeExt({ [TRANSFERS_KEY]: { a: entry("a", part("1-001")) }, [SEALS_KEY]: { [KEY]: seal, "20261015T032157Z": seal } });
+  const other = "20261015T032157Z";
+  const files = [
+    { name: part("1-001"), size: 10 },
+    { name: part("1-002"), size: 20 },
+  ];
+
+  async function remove(seal: Seals[string]) {
+    const fake = fakeExt({ [TRANSFERS_KEY]: { c: entry("c", part("1-002"), { phase: "failed" }) }, [SEALS_KEY]: { [KEY]: seal, [other]: seal } });
     await new TransferStore(fake.api.storage.local).removeExport(KEY);
-    expect(Object.keys(fake.store[SEALS_KEY] as object)).toEqual(["20261015T032157Z"]);
     expect(fake.store[TRANSFERS_KEY]).toEqual({});
+    return fake.store[SEALS_KEY] as Seals;
+  }
+
+  it.each(["sealed", "failed"] as const)("keeps the files of a %s record, without its error", async (phase) => {
+    const seals = await remove({ phase, files, ids: ["a", "b"], destination: "acct/box", ...(phase === "failed" && { error: "boom" }) });
+    expect(seals[KEY]).toEqual({ phase: "sealed", files, ids: ["a", "b"], destination: "acct/box" });
+    expect(Object.keys(seals)).toEqual([KEY, other]);
+  });
+
+  it("drops a record that never listed a file", async () => {
+    expect(Object.keys(await remove({ phase: "failed", files: [], ids: [], error: "boom" }))).toEqual([other]);
+  });
+
+  it.each([
+    ["acct/new", false],
+    ["acct/box", true],
+    [undefined, true],
+  ])("with %s in settings, keeps a record made in acct/box: %s", async (current, kept) => {
+    const fake = fakeExt({ [TRANSFERS_KEY]: { c: entry("c", part("1-002"), { destination: "acct/new" }) }, [SEALS_KEY]: { [KEY]: { phase: "sealed", files, ids: ["a"], destination: "acct/box" } } });
+    await new TransferStore(fake.api.storage.local).removeExport(KEY, current);
+    expect(KEY in (fake.store[SEALS_KEY] as Seals)).toBe(kept);
+  });
+
+  it("lists nothing for a kept record, and every sealed file once a file is downloaded again", async () => {
+    const seals = await remove({ phase: "sealed", files, ids: ["a", "b"] });
+    expect(summarizeExports([], seals)).toEqual([]);
+    expect(summary([entry("d", part("1-001"), { bytesTotal: 15 })], seals)).toMatchObject({ state: "open", blocker: undefined, fileCount: 2, totalBytes: 35 });
   });
 });

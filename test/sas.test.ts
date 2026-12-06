@@ -18,9 +18,8 @@ describe("parseContainerSas", () => {
     expect(parseContainerSas(VALID, NOW)).toEqual({ account: "gtrtest", container: "takeouts", expiresAt: Date.parse("2026-01-02T00:00:00Z"), permissions: "racw" });
   });
 
-  it("accepts a trailing slash, write-only and create-only permissions, and no expiry", () => {
+  it("accepts a trailing slash, write-only permission, and no expiry", () => {
     expect(codeOf("https://gtrtest.blob.core.windows.net/takeouts/?sp=w&sig=x")).toBeUndefined();
-    expect(codeOf("https://gtrtest.blob.core.windows.net/takeouts?sp=c&sig=x")).toBeUndefined();
     expect(parseContainerSas("https://gtrtest.blob.core.windows.net/takeouts?sig=x", NOW)).toEqual({ account: "gtrtest", container: "takeouts" });
   });
 
@@ -33,6 +32,8 @@ describe("parseContainerSas", () => {
     ["https://gtrtest.blob.core.windows.net/?sp=w&sig=x", "not_container"],
     ["https://gtrtest.blob.core.windows.net/takeouts?sp=w", "missing_signature"],
     ["https://gtrtest.blob.core.windows.net/takeouts?sp=rl&sig=x", "missing_permissions"],
+    ["https://gtrtest.blob.core.windows.net/takeouts?sp=c&sig=x", "missing_permissions"],
+    ["https://gtrtest.blob.core.windows.net/takeouts?sp=rac&sig=x", "missing_permissions"],
     ["https://gtrtest.blob.core.windows.net/takeouts?sp=w&se=2025-12-31T00%3A00%3A00Z&sig=x", "expired"],
     ["https://gtrtest.blob.core.windows.net/takeouts?sp=w&se=garbage&sig=x", "invalid_url"],
   ] as const)("rejects %s", (url, code) => {
@@ -40,7 +41,7 @@ describe("parseContainerSas", () => {
   });
 
   it("gives human-readable messages without the signature", () => {
-    expect(() => parseContainerSas("https://gtrtest.blob.core.windows.net/takeouts?sp=r&sig=SECRET", NOW)).toThrow(/write \(w\) or create \(c\)/);
+    expect(() => parseContainerSas("https://gtrtest.blob.core.windows.net/takeouts?sp=r&sig=SECRET", NOW)).toThrow(/write \(w\) permission/);
     try {
       parseContainerSas("https://gtrtest.blob.core.windows.net/takeouts?sp=r&sig=SECRET", NOW);
     } catch (error) {

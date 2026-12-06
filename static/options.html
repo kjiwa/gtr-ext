@@ -9,14 +9,18 @@
   </head>
   <body>
     <main class="page">
-      <h1>Takeout Rocket settings</h1>
+      <h1 id="title" tabindex="-1">Takeout Rocket settings</h1>
       <p class="muted">The proxy sees your Google cookies and Azure SAS URL in transit. Use a Worker you deployed yourself. <a href="https://github.com/kjiwa/gtr-proxy#readme" target="_blank" rel="noopener noreferrer">Deploy your own proxy</a>.</p>
+      <div id="load-error" class="notice danger" role="alert" hidden>
+        <p><span class="label">Problem.</span> Could not read the extension's stored settings.</p>
+        <button id="retry" class="button" type="button">Retry</button>
+      </div>
       <form id="form" class="stack" novalidate>
         <section aria-labelledby="proxy-heading">
           <h2 id="proxy-heading">Proxy</h2>
           <div class="field">
             <label for="proxy">Proxy URL</label>
-            <input id="proxy" type="url" inputmode="url" autocomplete="off" spellcheck="false" placeholder="https://gtr.example.workers.dev" aria-describedby="proxy-error" />
+            <input id="proxy" type="url" inputmode="url" autocomplete="off" spellcheck="false" placeholder="https://takeout-proxy.example.workers.dev" aria-describedby="proxy-error" />
             <p id="proxy-error" class="error-text"></p>
           </div>
           <p class="muted">The browser must be allowed to contact your proxy, because the extension sends requests to it directly.</p>
@@ -33,7 +37,7 @@
             <p id="secret-error" class="error-text"></p>
           </div>
           <div class="row">
-            <button id="toggle-secret" class="button" type="button" aria-pressed="false">Show</button>
+            <button id="toggle-secret" class="button" type="button" aria-pressed="false" aria-label="Show secret">Show</button>
             <button id="generate" class="button" type="button">Generate</button>
             <button id="copy" class="button" type="button">Copy</button>
             <span id="copy-status" class="muted" role="status"></span>
@@ -44,10 +48,13 @@
           <h2 id="azure-heading">Azure</h2>
           <div class="field">
             <label for="sas">Container SAS URL</label>
-            <input id="sas" type="url" inputmode="url" autocomplete="off" spellcheck="false" class="mono" aria-describedby="sas-error sas-notice" />
+            <input id="sas" type="password" autocomplete="off" spellcheck="false" class="mono" aria-describedby="sas-error sas-notice" />
             <p id="sas-error" class="error-text"></p>
           </div>
-          <p id="sas-notice" class="notice" hidden></p>
+          <div class="row">
+            <button id="toggle-sas" class="button" type="button" aria-pressed="false" aria-label="Show SAS URL">Show</button>
+          </div>
+          <p id="sas-notice" class="visually-hidden" role="status"></p>
           <div class="field">
             <label for="tier">Access tier</label>
             <select id="tier" aria-describedby="tier-help">
@@ -64,7 +71,7 @@
           <div class="row">
             <button id="test" class="button" type="button">Test connection</button>
           </div>
-          <p id="test-result" class="notice" role="status" aria-live="polite" hidden></p>
+          <p id="test-result" class="visually-hidden" role="status" aria-live="polite"></p>
         </section>
         <div class="save-bar">
           <button id="save" class="button primary" type="submit">Save</button>

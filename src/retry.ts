@@ -5,6 +5,7 @@ export interface RetryOptions {
   baseDelayMs?: number;
   maxDelayMs?: number;
   extraStatuses?: readonly number[];
+  isFinal?: (response: Response) => boolean;
   sleep?: (ms: number, signal?: AbortSignal) => Promise<void>;
   random?: () => number;
   now?: () => number;
@@ -37,7 +38,6 @@ function isRetryableStatus(status: number, extraStatuses: readonly number[]): bo
   return status === 408 || status === 429 || (status >= 500 && status <= 599) || extraStatuses.includes(status);
 }
 
-// Equal jitter: half the exponential delay is fixed, half is random.
 function backoffMs(attempt: number, baseDelayMs: number, maxDelayMs: number, random: () => number): number {
   const ceiling = Math.min(maxDelayMs, baseDelayMs * 2 ** attempt);
   return ceiling / 2 + (random() * ceiling) / 2;
@@ -58,6 +58,7 @@ export function retrying(fetchFn: FetchFn, options: RetryOptions = {}): FetchFn 
   const baseDelayMs = options.baseDelayMs ?? DEFAULT_BASE_DELAY_MS;
   const maxDelayMs = options.maxDelayMs ?? DEFAULT_MAX_DELAY_MS;
   const extraStatuses = options.extraStatuses ?? [];
+  const isFinal = options.isFinal ?? (() => false);
   const wait = options.sleep ?? sleep;
   const random = options.random ?? Math.random;
   const now = options.now ?? Date.now;
@@ -75,7 +76,7 @@ export function retrying(fetchFn: FetchFn, options: RetryOptions = {}): FetchFn 
         await wait(backoffMs(attempt, baseDelayMs, maxDelayMs, random), signal);
         continue;
       }
-      if (!isRetryableStatus(response.status, extraStatuses) || attempt >= retries || signal?.aborted) {
+      if (!isRetryableStatus(response.status, extraStatuses) || isFinal(response) || attempt >= retries || signal?.aborted) {
         return response;
       }
       const delay = retryAfterMs(response, now) ?? backoffMs(attempt, baseDelayMs, maxDelayMs, random);
