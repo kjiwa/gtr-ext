@@ -78,3 +78,16 @@ export function parseContainerSas(sasUrl: string, now: number = Date.now()): Con
   const expiresAt = parseExpiry(url.searchParams.get("se"), now);
   return { account, container, ...(expiresAt === undefined ? {} : { expiresAt }), ...(permissions === undefined ? {} : { permissions }) };
 }
+
+// Names the container without the signature. Expiry is not checked: a lapsed SAS still names it.
+export function containerDestination(sasUrl: string): string | undefined {
+  try {
+    const { account, container } = parseContainerSas(sasUrl, 0);
+    return `${account}/${container}`;
+  } catch (error) {
+    if (error instanceof SasError) {
+      return undefined;
+    }
+    throw error;
+  }
+}

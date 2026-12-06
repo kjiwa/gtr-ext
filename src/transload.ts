@@ -4,6 +4,7 @@ import { seal } from "./protocol/ticket";
 import { normalizeProxyBase, ticketUrl } from "./protocol/urls";
 import { retrying, type FetchFn, type RetryOptions } from "./retry";
 import { parseContainerSas, SasError } from "./sas";
+import type { ExportFile } from "./transfers";
 
 export type TransloadErrorCode = "sas_invalid" | "sas_expired" | "invalid_blob_name" | "ticket_too_long" | "ticket_expired" | "proxy_rejected" | "proxy_unreachable" | "source_unavailable" | "empty_archive" | "too_large" | "protocol_error" | "azure_rejected" | "aborted";
 
@@ -290,4 +291,18 @@ export async function transload(config: TransloadConfig, job: TransloadJob, opti
   await stageAll(stageFetch, target, blocks, copySource, total, options);
   await commitBlockList(fetchFn, target, blocks, signal);
   return { bytes: total, blocks: blocks.length, durationMs: now() - startedAt };
+}
+
+// The retention job reads the manifest, so it is always Hot, whatever tier the archives use.
+export async function putManifest(config: TransloadConfig, exportKey: string, files: ExportFile[], options: Pick<TransloadOptions, "fetch" | "now" | "retry"> = {}): Promise<void> {
+  const now = options.now ?? Date.now;
+  const fetchFn = retrying(options.fetch ?? globalThis.fetch.bind(globalThis), { now, ...options.retry });
+  validateSas(config.containerSasUrl, now());
+  const url = buildRelayUrl(normalizeProxyBase(config.proxyBase), config.containerSasUrl, `manifests/takeout-${exportKey}.json`);
+  const headers = { ...azureHeaders(config.secret), "Content-Type": "application/json", "x-ms-blob-type": "BlockBlob", "x-ms-access-tier": "Hot" };
+  const response = await send(fetchFn, url, { method: "PUT", headers, body: JSON.stringify({ blobs: files }) });
+  if (response.status !== 201) {
+    throw await azureError(response, "uploading the manifest");
+  }
+  await response.body?.cancel();
 }

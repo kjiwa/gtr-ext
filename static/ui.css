@@ -258,6 +258,7 @@ code {
 .error-text {
   color: var(--danger);
   font-size: var(--text-sm);
+  overflow-wrap: anywhere;
 }
 
 .switch {
@@ -413,6 +414,22 @@ body.popup-page {
   gap: var(--space-1) var(--space-3);
   font-size: var(--text-sm);
   color: var(--text-muted);
+}
+
+.export {
+  background: var(--surface);
+}
+
+.export .link-button {
+  padding: 0 var(--space-1);
+}
+
+.export-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-2);
 }
 
 .empty {

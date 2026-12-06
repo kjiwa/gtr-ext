@@ -77,9 +77,17 @@ Firefox: open `about:debugging#/runtime/this-firefox`, choose Load Temporary Add
 
 ## Usage
 
-Start a Takeout export in Google Takeout and click each download link. The extension cancels the browser download and has Azure copy the archive instead. The popup lists each transfer with its progress and a cancel button. Failed and interrupted transfers stay listed until you choose Clear finished.
+Start a Takeout export in Google Takeout and click each download link. The extension cancels the browser download and has Azure copy the archive instead. The popup lists each transfer with its progress and a cancel button. Clear finished removes completed transfers of sealed exports and of files that belong to no export.
 
 Interrupted means the browser or the extension restarted during the copy. Start that download again in Takeout.
+
+### Seal a complete export
+
+The extension cannot tell how many files an export has. The popup groups transfers by export and shows the file count and total size of each. When every file is copied, compare those with Google Takeout and choose Seal. This writes `manifests/takeout-<timestamp>.json`, listing each file and its size, to your container in the Hot tier. A retention job can treat it as the signal that older exports may be pruned. Sealing overwrites an earlier manifest of the same export.
+
+Seal stays disabled while a file of the export is copying, has failed, was cancelled or was interrupted, or while a part number is missing. A missing last part cannot be detected, so check the count. While the popup lists any export, a download that failed before its file name was known blocks sealing of every export: download that file again, then choose Dismiss on the failed entry. Seal is also disabled when the files of an export went to a different container than the one in settings, or to several.
+
+Clear finished keeps the entries of exports you have not sealed, and such unnamed failures while an export is listed. Remove from list drops an export you do not intend to seal, along with the record of any earlier seal. Downloading a file of a sealed export again makes it unsealed, so seal it again when the copy finishes.
 
 ## Troubleshooting
 
@@ -96,6 +104,7 @@ Interrupted means the browser or the extension restarted during the copy. Start 
 | "The ticket expired"                                               | The link sat too long. Start the download again.                                             |
 | "Azure could not read the Takeout archive through the proxy"       | The ticket expired or Google refused the cookie. Start the download again.                   |
 | "The browser or extension restarted during the copy" (Interrupted) | Start the download again in Takeout.                                                         |
+| Sealing fails with an Azure error                                  | The SAS needs `w` to overwrite an earlier manifest. Fix the cause, then choose Seal again.   |
 
 ## Development
 
