@@ -1,6 +1,6 @@
 import { uiExt } from "./browser";
 import { isReady, loadConfig, saveConfig, validateConfig, type Config } from "./config";
-import { clearableIds, SEALS_KEY, summarizeExports, TRANSFERS_KEY, type Seals, type Transfer } from "./transfers";
+import { clearableIds, readSeals, readTransfers, summarizeExports, type Seals, type Transfer } from "./transfers";
 import { containerDestination } from "./sas";
 import { byId, el } from "./ui/dom";
 import { firstProblem } from "./ui/setup";
@@ -142,13 +142,9 @@ function renderTransfers(transfers: readonly Transfer[], seals: Seals, destinati
   announce({ transfers: views, exports });
 }
 
-async function readStored(): Promise<{ transfers: Transfer[]; seals: Seals }> {
-  const stored = await api.storage.local.get([TRANSFERS_KEY, SEALS_KEY]);
-  return { transfers: Object.values((stored[TRANSFERS_KEY] as Record<string, Transfer> | undefined) ?? {}), seals: (stored[SEALS_KEY] as Seals | undefined) ?? {} };
-}
-
 async function refresh(): Promise<void> {
-  const [config, { transfers, seals }] = await Promise.all([loadConfig(api), readStored()]);
+  const [config, table, seals] = await Promise.all([loadConfig(api), readTransfers(api.storage.local), readSeals(api.storage.local)]);
+  const transfers = Object.values(table);
   renderSwitch(config, isReady(config));
   renderBanner(config);
   renderTransfers(transfers, seals, containerDestination(config.sasUrl));

@@ -14,7 +14,6 @@ export interface Transfer {
   bytesDone: number;
   bytesTotal: number;
   startedAt: number;
-  finishedAt?: number;
   error?: TransferError;
   destination?: string;
 }
@@ -111,7 +110,6 @@ interface ExportContents {
   unfinished: number;
 }
 
-// Each file comes from its latest copy, else from the earlier seal that listed it.
 function exportContents(entries: readonly Transfer[], seal: Seal | undefined): ExportContents {
   const copies = new Map((seal?.files ?? []).map((file) => [file.name, { size: file.size, destination: seal?.destination }]));
   let unfinished = 0;
@@ -189,7 +187,7 @@ export function summarizeExports(transfers: readonly Transfer[], seals: Seals, c
   return [...groups].sort(([a], [b]) => b.localeCompare(a)).map(([key, entries]) => summarizeExport(key, entries, seals[key], unattributed.length > 0, current));
 }
 
-// While exports are listed, their unsealed entries and unfinished downloads of unknown name record what sealing still lacks.
+// Sealing still needs the entries of unsealed exports and, while any export is listed, unfinished downloads of unknown name.
 export function clearableIds(transfers: readonly Transfer[], seals: Seals): string[] {
   const exports = summarizeExports(transfers, seals);
   const sealed = new Set(exports.filter((summary) => summary.state === "sealed").map((summary) => summary.key));
@@ -203,6 +201,16 @@ export function clearableIds(transfers: readonly Transfer[], seals: Seals): stri
 
 type Table = Record<string, Transfer>;
 
+export async function readTransfers(storage: StorageArea): Promise<Table> {
+  const stored = await storage.get(TRANSFERS_KEY);
+  return (stored[TRANSFERS_KEY] as Table | undefined) ?? {};
+}
+
+export async function readSeals(storage: StorageArea): Promise<Seals> {
+  const stored = await storage.get(SEALS_KEY);
+  return (stored[SEALS_KEY] as Seals | undefined) ?? {};
+}
+
 export class TransferStore {
   private queue: Promise<unknown> = Promise.resolve();
   private readonly lastWrite = new Map<string, number>();
@@ -212,10 +220,6 @@ export class TransferStore {
     private readonly now: () => number = Date.now,
   ) {}
 
-  list(): Promise<Transfer[]> {
-    return this.enqueue(async () => Object.values(await this.read()).sort((a, b) => b.startedAt - a.startedAt));
-  }
-
   create(id: string, name: string, destination?: string): Promise<void> {
     const startedAt = this.now();
     this.lastWrite.set(id, startedAt);
@@ -224,7 +228,6 @@ export class TransferStore {
     });
   }
 
-  // Patches without a phase are progress ticks, written at most once per second per transfer.
   async update(id: string, patch: TransferPatch): Promise<void> {
     const at = this.now();
     if (patch.phase === undefined && at - (this.lastWrite.get(id) ?? 0) < PROGRESS_INTERVAL_MS) {
@@ -240,19 +243,18 @@ export class TransferStore {
   }
 
   async finish(id: string, phase: TerminalPhase, extra: TransferPatch & { error?: TransferError } = {}): Promise<void> {
-    const finishedAt = this.now();
     this.lastWrite.delete(id);
     await this.mutate((table) => {
       const transfer = table[id];
       if (transfer) {
-        Object.assign(transfer, { ...extra, phase, finishedAt });
+        Object.assign(transfer, { ...extra, phase });
       }
     });
   }
 
   clearFinished(): Promise<void> {
     return this.enqueue(async () => {
-      const [table, seals] = [await this.read(), await this.readSeals()];
+      const [table, seals] = [await readTransfers(this.storage), await readSeals(this.storage)];
       for (const id of clearableIds(Object.values(table), seals)) {
         delete table[id];
       }
@@ -271,7 +273,7 @@ export class TransferStore {
 
   removeExport(key: string): Promise<void> {
     return this.enqueue(async () => {
-      const [table, seals] = [await this.read(), await this.readSeals()];
+      const [table, seals] = [await readTransfers(this.storage), await readSeals(this.storage)];
       for (const [id, transfer] of Object.entries(table)) {
         if (isTerminal(transfer.phase) && exportKey(transfer.name) === key) {
           delete table[id];
@@ -285,7 +287,7 @@ export class TransferStore {
   // Checking and marking pending in one queued task keeps two requests from both uploading.
   beginSeal(key: string, current?: string): Promise<SealSnapshot | undefined> {
     return this.enqueue(async () => {
-      const [table, seals] = [await this.read(), await this.readSeals()];
+      const [table, seals] = [await readTransfers(this.storage), await readSeals(this.storage)];
       const summary = summarizeExports(Object.values(table), seals, current).find((candidate) => candidate.key === key);
       if (summary?.state !== "open" || summary.blocker) {
         return undefined;
@@ -311,11 +313,10 @@ export class TransferStore {
   }
 
   async markInterrupted(): Promise<void> {
-    const finishedAt = this.now();
     await this.mutate((table) => {
       for (const transfer of Object.values(table)) {
         if (!isTerminal(transfer.phase)) {
-          Object.assign(transfer, { phase: "interrupted", finishedAt, error: { code: "interrupted", message: INTERRUPTED_MESSAGE } });
+          Object.assign(transfer, { phase: "interrupted", error: { code: "interrupted", message: INTERRUPTED_MESSAGE } });
         }
       }
     });
@@ -328,19 +329,9 @@ export class TransferStore {
     });
   }
 
-  private async read(): Promise<Table> {
-    const stored = await this.storage.get(TRANSFERS_KEY);
-    return (stored[TRANSFERS_KEY] as Table | undefined) ?? {};
-  }
-
-  private async readSeals(): Promise<Seals> {
-    const stored = await this.storage.get(SEALS_KEY);
-    return (stored[SEALS_KEY] as Seals | undefined) ?? {};
-  }
-
   private mutateSeals(change: (seals: Seals) => void): Promise<void> {
     return this.enqueue(async () => {
-      const seals = await this.readSeals();
+      const seals = await readSeals(this.storage);
       change(seals);
       await this.storage.set({ [SEALS_KEY]: seals });
     });
@@ -348,7 +339,7 @@ export class TransferStore {
 
   private mutate(change: (table: Table) => void): Promise<void> {
     return this.enqueue(async () => {
-      const table = await this.read();
+      const table = await readTransfers(this.storage);
       change(table);
       await this.storage.set({ [TRANSFERS_KEY]: table });
     });

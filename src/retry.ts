@@ -37,7 +37,6 @@ function isRetryableStatus(status: number, extraStatuses: readonly number[]): bo
   return status === 408 || status === 429 || (status >= 500 && status <= 599) || extraStatuses.includes(status);
 }
 
-// Equal jitter: half the exponential delay is fixed, half is random.
 function backoffMs(attempt: number, baseDelayMs: number, maxDelayMs: number, random: () => number): number {
   const ceiling = Math.min(maxDelayMs, baseDelayMs * 2 ** attempt);
   return ceiling / 2 + (random() * ceiling) / 2;

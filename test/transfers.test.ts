@@ -46,13 +46,12 @@ describe("TransferStore", () => {
     expect(raw()["b"]?.bytesDone).toBe(0);
   });
 
-  it("finishes with a phase, timestamp and error, and ignores later updates", async () => {
-    const { store, raw, clock } = setup();
+  it("finishes with a phase and error, and ignores later updates", async () => {
+    const { store, raw } = setup();
     await store.create("a", "a.zip");
-    clock.now += 5000;
     await store.finish("a", "failed", { error: { code: "x", message: "boom" } });
     await store.update("a", { phase: "copying" });
-    expect(raw()["a"]).toMatchObject({ phase: "failed", finishedAt: 1_005_000, error: { code: "x", message: "boom" } });
+    expect(raw()["a"]).toMatchObject({ phase: "failed", error: { code: "x", message: "boom" } });
   });
 
   it("clearFinished removes terminal transfers and keeps active ones", async () => {
@@ -78,14 +77,6 @@ describe("TransferStore", () => {
     expect(raw()["a"]).toMatchObject({ phase: "interrupted", error: { code: "interrupted", message: INTERRUPTED_MESSAGE } });
     expect(raw()["b"]?.phase).toBe("interrupted");
     expect(raw()["c"]?.phase).toBe("done");
-  });
-
-  it("lists newest first", async () => {
-    const { store, clock } = setup();
-    await store.create("old", "old");
-    clock.now += 10;
-    await store.create("new", "new");
-    expect((await store.list()).map((transfer) => transfer.id)).toEqual(["new", "old"]);
   });
 });
 

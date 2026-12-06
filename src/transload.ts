@@ -77,6 +77,14 @@ const AZURE_ERRORS: Record<string, { code: TransloadErrorCode; message: string }
   CannotVerifyCopySource: { code: "source_unavailable", message: "Azure could not read the Takeout archive through the proxy. The ticket may have expired or Google refused the cookie." },
 };
 
+function baseFetch(fetchFn: FetchFn | undefined): FetchFn {
+  return fetchFn ?? globalThis.fetch.bind(globalThis);
+}
+
+function emptyArchiveError(): TransloadError {
+  return new TransloadError("empty_archive", "The Takeout archive is empty.");
+}
+
 function abortedError(): TransloadError {
   return new TransloadError("aborted", "The transfer was cancelled.");
 }
@@ -136,7 +144,7 @@ async function probeFailure(response: Response): Promise<TransloadError> {
     return new TransloadError("proxy_rejected", "The proxy rejected the ticket: the secret does not match or the URL is not a Takeout download.");
   }
   if (status === 416) {
-    return new TransloadError("empty_archive", "The Takeout archive is empty.");
+    return emptyArchiveError();
   }
   if (status === 401 || response.type === "opaqueredirect" || (status >= 300 && status < 400)) {
     return new TransloadError("source_unavailable", SIGN_IN_MESSAGE);
@@ -263,7 +271,7 @@ export async function transload(config: TransloadConfig, job: TransloadJob, opti
   const now = options.now ?? Date.now;
   const startedAt = now();
   const { signal } = options;
-  const base = options.fetch ?? globalThis.fetch.bind(globalThis);
+  const base = baseFetch(options.fetch);
   const fetchFn = retrying(base, { now, ...options.retry });
   const stageFetch = retrying(base, { now, ...options.retry, extraStatuses: [409] });
   const proxyBase = normalizeProxyBase(config.proxyBase);
@@ -281,7 +289,7 @@ export async function transload(config: TransloadConfig, job: TransloadJob, opti
 
   const { total, contentDisposition } = await probe(fetchFn, copySource, signal);
   if (total === 0) {
-    throw new TransloadError("empty_archive", "The Takeout archive is empty.");
+    throw emptyArchiveError();
   }
   const blobName = typeof job.blobName === "string" ? job.blobName : job.blobName(contentDisposition);
   validateBlobName(blobName);
@@ -296,7 +304,7 @@ export async function transload(config: TransloadConfig, job: TransloadJob, opti
 // The retention job reads the manifest, so it is always Hot, whatever tier the archives use.
 export async function putManifest(config: TransloadConfig, exportKey: string, files: ExportFile[], options: Pick<TransloadOptions, "fetch" | "now" | "retry"> = {}): Promise<void> {
   const now = options.now ?? Date.now;
-  const fetchFn = retrying(options.fetch ?? globalThis.fetch.bind(globalThis), { now, ...options.retry });
+  const fetchFn = retrying(baseFetch(options.fetch), { now, ...options.retry });
   validateSas(config.containerSasUrl, now());
   const url = buildRelayUrl(normalizeProxyBase(config.proxyBase), config.containerSasUrl, `manifests/takeout-${exportKey}.json`);
   const headers = { ...azureHeaders(config.secret), "Content-Type": "application/json", "x-ms-blob-type": "BlockBlob", "x-ms-access-tier": "Hot" };

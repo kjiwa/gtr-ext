@@ -129,7 +129,7 @@ describe("transfers", () => {
     expect(fake.erased).toEqual([7]);
     expect(fake.cookieUrls).toEqual([TAKEOUT]);
     expect(seen.job).toMatchObject({ takeoutUrl: TAKEOUT, cookie: "SID=1; HSID=2" });
-    expect(transfers()["t1"]).toMatchObject({ id: "t1", name: "real.zip", phase: "done", bytesDone: 2048, bytesTotal: 2048, finishedAt: NOW });
+    expect(transfers()["t1"]).toMatchObject({ id: "t1", name: "real.zip", phase: "done", bytesDone: 2048, bytesTotal: 2048 });
     expect(fake.notices.map((notice) => notice.id)).toEqual(["gtr-t1", "gtr-t1"]);
     expect(fake.notices[0]?.message).toBe("Copying takeout-001.zip to Azure.");
     expect(fake.notices[1]).toMatchObject({ title: "Takeout transfer complete", message: "real.zip: 2.0 KiB in 2 s (1.0 KiB/s)", iconUrl: "chrome-extension://fake/logo192.png" });
