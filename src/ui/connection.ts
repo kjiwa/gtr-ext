@@ -20,7 +20,7 @@ function parseVersion(body: string): string | undefined {
 function describeSuccess(body: string): ConnectionResult {
   const version = parseVersion(body);
   if (version === undefined) {
-    return { level: "danger", text: "The URL answered, but not like a GTR proxy (the response was not the expected JSON). Check that it points at your Worker." };
+    return { level: "danger", text: "The URL answered, but not like a Takeout Rocket proxy (the response was not the expected JSON). Check that it points at your Worker." };
   }
   return { level: "ok", text: `Connected. Proxy version ${version}.` };
 }

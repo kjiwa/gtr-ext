@@ -10,6 +10,7 @@ const api = uiExt;
 const LEVEL_LABELS: Record<NoticeLevel, string> = { ok: "OK.", warn: "Warning.", danger: "Problem." };
 
 const form = byId<HTMLFormElement>("form");
+const loadError = byId("load-error");
 const proxyInput = byId<HTMLInputElement>("proxy");
 const secretInput = byId<HTMLInputElement>("secret");
 const sasInput = byId<HTMLInputElement>("sas");
@@ -22,10 +23,13 @@ function formValues(): Config {
   return { enabled: false, proxyBase: proxyInput.value.trim(), secret: secretInput.value, sasUrl: sasInput.value.trim(), accessTier: parseAccessTier(tierSelect.value) };
 }
 
+// An empty notice stays rendered so its live region is announced when it fills.
 function showNotice(element: HTMLElement, level: NoticeLevel | undefined, text: string): void {
-  element.hidden = level === undefined;
-  element.className = `notice ${level ?? ""}`.trim();
-  element.replaceChildren(el("span", "label", `${level === undefined ? "" : LEVEL_LABELS[level]} `), text);
+  const label = level === undefined ? "" : `${LEVEL_LABELS[level]} `;
+  element.className = level === undefined ? "visually-hidden" : `notice ${level}`;
+  if (element.textContent !== label + text) {
+    element.replaceChildren(el("span", "label", label), text);
+  }
 }
 
 function showFieldProblem(input: HTMLInputElement, errorId: string, problem: string | undefined): void {
@@ -62,7 +66,13 @@ async function renderPermission(): Promise<void> {
     return;
   }
   const pattern = proxyOriginPattern(proxyBase);
-  const granted = await api.permissions.contains({ origins: [pattern] });
+  let granted: boolean;
+  try {
+    granted = await api.permissions.contains({ origins: [pattern] });
+  } catch {
+    permissionStatus.textContent = "Could not check access to the proxy. Reload this page to try again.";
+    return;
+  }
   permissionStatus.textContent = granted ? "Access to the proxy is granted." : "Access to the proxy is not granted.";
   grantButton.hidden = granted;
 }
@@ -78,7 +88,9 @@ function onGrant(): void {
   if (proxyBase === undefined) {
     return;
   }
-  void api.permissions.request({ origins: [proxyOriginPattern(proxyBase)] }).then(renderPermission);
+  void api.permissions.request({ origins: [proxyOriginPattern(proxyBase)] }).then(renderPermission, () => {
+    permissionStatus.textContent = "Could not request access to the proxy. Try again.";
+  });
 }
 
 async function onSave(event: Event): Promise<void> {
@@ -91,16 +103,21 @@ async function onSave(event: Event): Promise<void> {
     return;
   }
   const request = api.permissions.request({ origins: [proxyOriginPattern(values.proxyBase)] }).catch(() => false);
-  await saveConfig({ proxyBase: normalizeProxyBase(values.proxyBase), secret: values.secret, sasUrl: values.sasUrl, accessTier: values.accessTier }, api);
+  try {
+    await saveConfig({ proxyBase: normalizeProxyBase(values.proxyBase), secret: values.secret, sasUrl: values.sasUrl, accessTier: values.accessTier }, api);
+  } catch {
+    saveStatus.textContent = "Not saved. The browser could not store the settings. Try again.";
+    return;
+  }
   saveStatus.textContent = (await request) ? "Saved." : "Saved, but access to the proxy was not granted.";
   await renderPermission();
 }
 
-function toggleSecret(): void {
-  const button = byId("toggle-secret");
-  const reveal = secretInput.type === "password";
-  secretInput.type = reveal ? "text" : "password";
+function toggleReveal(button: HTMLElement, input: HTMLInputElement, name: string): void {
+  const reveal = input.type === "password";
+  input.type = reveal ? "text" : "password";
   button.textContent = reveal ? "Hide" : "Show";
+  button.setAttribute("aria-label", `${button.textContent} ${name}`);
   button.setAttribute("aria-pressed", String(reveal));
 }
 
@@ -135,7 +152,6 @@ async function runTest(): Promise<void> {
     return;
   }
   button.disabled = true;
-  result.hidden = false;
   result.className = "notice";
   result.textContent = "Testing...";
   const outcome = await testConnection(values.proxyBase, values.secret);
@@ -143,8 +159,17 @@ async function runTest(): Promise<void> {
   button.disabled = false;
 }
 
-async function main(): Promise<void> {
-  const config = await loadConfig(api);
+async function load(): Promise<void> {
+  let config: Config;
+  try {
+    config = await loadConfig(api);
+  } catch {
+    loadError.hidden = false;
+    form.hidden = true;
+    return;
+  }
+  loadError.hidden = true;
+  form.hidden = false;
   proxyInput.value = config.proxyBase;
   secretInput.value = config.secret;
   sasInput.value = config.sasUrl;
@@ -152,16 +177,37 @@ async function main(): Promise<void> {
   showProblems(validateConfig(formValues(), Date.now()), true);
   renderSasNotice();
   await renderPermission();
+}
+
+async function onRetry(): Promise<void> {
+  await load();
+  if (loadError.hidden) {
+    byId("title").focus();
+  }
+}
+
+function listenToForm(): void {
   form.addEventListener("submit", (event) => void onSave(event));
   for (const input of [proxyInput, secretInput, sasInput, tierSelect]) {
     input.addEventListener("input", onInput);
   }
   proxyInput.addEventListener("input", () => void renderPermission());
   grantButton.addEventListener("click", onGrant);
-  byId("toggle-secret").addEventListener("click", toggleSecret);
+}
+
+function listenToButtons(): void {
+  byId("toggle-secret").addEventListener("click", (event) => toggleReveal(event.currentTarget as HTMLElement, secretInput, "secret"));
+  byId("toggle-sas").addEventListener("click", (event) => toggleReveal(event.currentTarget as HTMLElement, sasInput, "SAS URL"));
   byId("generate").addEventListener("click", generate);
   byId("copy").addEventListener("click", () => void copySecret());
   byId("test").addEventListener("click", () => void runTest());
+  byId("retry").addEventListener("click", () => void onRetry());
 }
 
-void main();
+function main(): void {
+  listenToForm();
+  listenToButtons();
+  void load();
+}
+
+main();

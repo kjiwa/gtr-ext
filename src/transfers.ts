@@ -58,8 +58,9 @@ export type TerminalPhase = "done" | "failed" | "interrupted" | "cancelled";
 
 export const TRANSFERS_KEY = "transfers";
 export const SEALS_KEY = "seals";
+export const RESTART_STEP = "Start the download again in Google Takeout.";
 export const SEAL_INTERRUPTED_MESSAGE = "The browser or extension restarted while sealing. Seal the export again.";
-export const INTERRUPTED_MESSAGE = "The browser or extension restarted during the copy. Start the download again in Google Takeout.";
+export const INTERRUPTED_MESSAGE = `The browser or extension restarted during the copy. ${RESTART_STEP}`;
 
 const PROGRESS_INTERVAL_MS = 1000;
 const TERMINAL_PHASES: ReadonlySet<TransferPhase> = new Set<TransferPhase>(["done", "failed", "interrupted", "cancelled"]);

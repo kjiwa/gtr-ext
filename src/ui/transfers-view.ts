@@ -1,4 +1,4 @@
-import { isDismissable, isTerminal, type ExportSummary, type SealRefusal, type Transfer, type TransferPhase } from "../transfers";
+import { isDismissable, isTerminal, RESTART_STEP, type ExportSummary, type SealRefusal, type Transfer, type TransferPhase } from "../transfers";
 import { formatBytes, formatDateTime, formatSpeed } from "./format";
 
 export interface TransferView {
@@ -94,7 +94,7 @@ export function toTransferView(transfer: Transfer, now: number, exportsListed = 
     percent: fraction === undefined ? undefined : Math.round(fraction * 100),
     sizeText: sizeText(transfer),
     speedText: speedText(transfer, now),
-    errorText: failure ? (transfer.error?.message ?? "The transfer did not finish. Start the download again in Google Takeout.") : undefined,
+    errorText: failure ? (transfer.error?.message ?? `The transfer did not finish. ${RESTART_STEP}`) : undefined,
     cancellable: !isTerminal(transfer.phase),
     dismissable: isDismissable(transfer),
     blockNote: exportsListed && isDismissable(transfer) ? "Blocks sealing. Download this file again, then dismiss it." : undefined,

@@ -236,7 +236,7 @@ describe("describeConnectionResult", () => {
   });
 
   it("flags non-JSON and versionless 200 responses", () => {
-    expect(describeConnectionResult({ kind: "response", status: 200, body: "<html></html>" }).text).toContain("not like a GTR proxy");
+    expect(describeConnectionResult({ kind: "response", status: 200, body: "<html></html>" }).text).toContain("not like a Takeout Rocket proxy");
     expect(describeConnectionResult({ kind: "response", status: 200, body: "{}" }).level).toBe("danger");
   });
 

@@ -18,6 +18,8 @@ const list = byId("transfers");
 const empty = byId("empty");
 const clearButton = byId<HTMLButtonElement>("clear-finished");
 const status = byId("status");
+const loadError = byId("load-error");
+const retryButton = byId("retry");
 
 // Typed file counts, kept here because every storage change rebuilds the cards.
 const listed = new Map<string, string>();
@@ -187,12 +189,32 @@ function renderTransfers(transfers: readonly Transfer[], seals: Seals, destinati
   announce({ transfers: views, exports });
 }
 
+function readAll() {
+  return Promise.all([loadConfig(api), readTransfers(api.storage.local), readSeals(api.storage.local)]);
+}
+
+function showLoadError(failed: boolean): void {
+  if (!failed && document.activeElement === retryButton) {
+    heading.focus();
+  }
+  loadError.hidden = !failed;
+}
+
+// An unreadable store leaves the last rendering in place, with the switch locked.
 async function refresh(): Promise<void> {
-  const [config, table, seals] = await Promise.all([loadConfig(api), readTransfers(api.storage.local), readSeals(api.storage.local)]);
-  const transfers = Object.values(table);
+  let stored: Awaited<ReturnType<typeof readAll>>;
+  try {
+    stored = await readAll();
+  } catch {
+    switchButton.disabled = true;
+    showLoadError(true);
+    return;
+  }
+  const [config, table, seals] = stored;
+  showLoadError(false);
   renderSwitch(config, isReady(config));
   renderBanner(config);
-  renderTransfers(transfers, seals, containerDestination(config.sasUrl));
+  renderTransfers(Object.values(table), seals, containerDestination(config.sasUrl));
 }
 
 function openSettings(): void {
@@ -235,6 +257,7 @@ function main(): void {
   switchButton.addEventListener("click", () => void onSwitchClick());
   exportList.addEventListener("click", onListClick);
   list.addEventListener("click", onListClick);
+  retryButton.addEventListener("click", () => void refresh());
   clearButton.addEventListener("click", () => send({ type: "clearFinished" }));
   byId("open-settings").addEventListener("click", openSettings);
   byId("settings").addEventListener("click", openSettings);

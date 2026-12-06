@@ -6,7 +6,7 @@ import { isTakeoutUrl } from "./protocol/takeout";
 import { containerDestination } from "./sas";
 import { putManifest, transload, TransloadError, type TransloadConfig, type TransloadResult } from "./transload";
 import type { Message } from "./messages";
-import { TransferStore, type SealRefusal, type SealSnapshot, type TransferPatch } from "./transfers";
+import { RESTART_STEP, TransferStore, type SealRefusal, type SealSnapshot, type TransferPatch } from "./transfers";
 import { firstProblem } from "./ui/setup";
 import { exportTitle, files, refusalText } from "./ui/transfers-view";
 
@@ -36,7 +36,7 @@ function summarize(result: TransloadResult): string {
 }
 
 function toTransloadError(error: unknown): TransloadError {
-  return error instanceof TransloadError ? error : new TransloadError("protocol_error", "The transfer failed unexpectedly. Start the download again in Google Takeout.");
+  return error instanceof TransloadError ? error : new TransloadError("protocol_error", `The transfer failed unexpectedly. ${RESTART_STEP}`);
 }
 
 function isMessage(message: unknown): message is Message {

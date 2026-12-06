@@ -1,6 +1,7 @@
 {
   "manifest_version": 3,
   "name": "Gargantuan Takeout Rocket",
+  "short_name": "Takeout Rocket",
   "version": "1.2.0",
   "author": "kjiwa",
   "description": "Copies Google Takeout archives to Azure Blob Storage through your own Cloudflare Worker.",
