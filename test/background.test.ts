@@ -373,3 +373,44 @@ describe("sealing", () => {
     await until(() => !("a" in transfers()));
   });
 });
+
+describe("destination", () => {
+  const key = "20261204T222025Z";
+  const name = `takeout-${key}-1-001.zip`;
+  const done: Transfer = { id: "a", name, phase: "done", bytesDone: 5, bytesTotal: 5, startedAt: 1 };
+
+  it("records the account and container of each copy, never the SAS", async () => {
+    const { bg, transfers } = harness(succeeding());
+    await bg.onCreated({ id: 1, url: TAKEOUT });
+    expect(transfers()["t1"]?.destination).toBe("gtrtest/takeouts");
+    expect(JSON.stringify(transfers())).not.toContain("SIG");
+  });
+
+  it("does not seal files that went to another container", async () => {
+    let called = false;
+    const { bg, seals } = harness(succeeding(), { ...READY, [TRANSFERS_KEY]: { a: { ...done, destination: "gtrtest/old" } } }, async () => {
+      called = true;
+    });
+    bg.onMessage({ type: "seal", key });
+    await bg.onWake();
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    expect(called).toBe(false);
+    expect(seals()).toEqual({});
+  });
+
+  it.each([
+    [{ proxyBase: "" }, "Enter the URL of your proxy."],
+    [{ proxyBase: "http://proxy.example.com" }, "Proxy URL must use https."],
+    [{ sasUrl: "" }, "Enter the container SAS URL."],
+    [{ sasUrl: "nope" }, "The SAS URL is not a valid URL."],
+  ])("names the setting at fault when sealing with %o", async (settings, problem) => {
+    let called = false;
+    const { bg, seals } = harness(succeeding(), { ...READY, ...settings, [TRANSFERS_KEY]: { a: { ...done, destination: "gtrtest/takeouts" } } }, async () => {
+      called = true;
+    });
+    bg.onMessage({ type: "seal", key });
+    await until(() => seals()[key]?.phase === "failed");
+    expect(seals()[key]?.error).toBe(`${problem} Check the extension settings, then seal again.`);
+    expect(called).toBe(false);
+  });
+});

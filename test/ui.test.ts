@@ -3,7 +3,7 @@ import { describeConnectionResult, proxyOriginPattern, testConnection } from "..
 import { formatBytes, formatSpeed } from "../src/ui/format";
 import { sasExpiryNotice } from "../src/ui/sas-notice";
 import { firstProblem } from "../src/ui/setup";
-import { exportTitle, phaseLabel, progressFraction, sortTransfers, toExportView, toTransferView } from "../src/ui/transfers-view";
+import { announcement, exportTitle, phaseLabel, progressFraction, sortTransfers, toExportView, toTransferView } from "../src/ui/transfers-view";
 import type { ExportSummary, Transfer } from "../src/transfers";
 
 const NOW = Date.parse("2026-01-01T00:00:00Z");
@@ -44,6 +44,13 @@ describe("transfers view", () => {
     const input = [transfer({ id: "old", startedAt: 1 }), transfer({ id: "new", startedAt: 9 })];
     expect(sortTransfers(input).map((item) => item.id)).toEqual(["new", "old"]);
     expect(input[0]?.id).toBe("old");
+  });
+
+  it("says an entry blocks sealing only while an export is listed", () => {
+    const failed = transfer({ phase: "failed", name: "download" });
+    expect(toTransferView(failed, NOW, true).blockNote).toContain("Blocks sealing");
+    expect(toTransferView(failed, NOW, false).blockNote).toBeUndefined();
+    expect(toTransferView(transfer({ phase: "done" }), NOW, true).blockNote).toBeUndefined();
   });
 
   it("offers dismissal only for an unfinished download with an unknown name", () => {
@@ -104,6 +111,38 @@ describe("export view", () => {
   it("keeps sealing enabled after a failure and offers no removal while copying", () => {
     expect(toExportView({ ...base, error: "boom" })).toMatchObject({ errorText: "boom", sealDisabled: false });
     expect(toExportView({ ...base, active: true }).removable).toBe(false);
+  });
+});
+
+describe("destination blocker", () => {
+  const base: ExportSummary = { key: "20261204T222025Z", state: "open", blocker: undefined, error: undefined, active: false, fileCount: 1, totalBytes: 1, files: [], ids: [] };
+
+  it("names the other container, or every container when mixed", () => {
+    const note = (destinations: string[]) => toExportView({ ...base, blocker: { kind: "destination", destinations } });
+    expect(note(["acct/old"]).noteText).toBe('These files went to "acct/old", not the container in settings. Restore that SAS URL, or download them again.');
+    expect(note(["acct/old", "acct/new"]).noteText).toBe('These files are in different containers: "acct/old", "acct/new". Download the ones outside the container in settings again.');
+    expect(note(["acct/old"]).sealDisabled).toBe(true);
+  });
+});
+
+describe("announcement", () => {
+  const file = (phase: Transfer["phase"]) => toTransferView(transfer({ phase }), NOW);
+  const group = (stateLabel: string, errorText?: string) => ({ key: "k", title: "Export of today", stateLabel, errorText });
+
+  it("is silent on the first render and when nothing changed", () => {
+    const now = { transfers: [file("done")], exports: [group("Not sealed")] };
+    expect(announcement(undefined, now)).toBeUndefined();
+    expect(announcement(now, now)).toBeUndefined();
+  });
+
+  it("combines a transfer change and a seal change into one message", () => {
+    const before = { transfers: [file("committing")], exports: [group("Sealing")] };
+    expect(announcement(before, { transfers: [file("done")], exports: [group("Sealed")] })).toBe("a.zip: Done. Export of today: Sealed.");
+    expect(announcement(before, { transfers: before.transfers, exports: [group("Not sealed", "Azure denied the request.")] })).toBe("Export of today: Azure denied the request.");
+  });
+
+  it("announces a new transfer but not a newly listed export", () => {
+    expect(announcement({ transfers: [], exports: [] }, { transfers: [file("starting")], exports: [group("Not sealed")] })).toBe("a.zip: Starting.");
   });
 });
 

@@ -85,9 +85,9 @@ Interrupted means the browser or the extension restarted during the copy. Start 
 
 The extension cannot tell how many files an export has. The popup groups transfers by export and shows the file count and total size of each. When every file is copied, compare those with Google Takeout and choose Seal. This writes `manifests/takeout-<timestamp>.json`, listing each file and its size, to your container in the Hot tier. A retention job can treat it as the signal that older exports may be pruned. Sealing overwrites an earlier manifest of the same export.
 
-Seal stays disabled while a file of the export is copying, has failed, was cancelled or was interrupted, or while a part number is missing. A missing last part cannot be detected, so check the count. A download that failed before its file name was known blocks sealing of every export: download that file again, then choose Dismiss on the failed entry.
+Seal stays disabled while a file of the export is copying, has failed, was cancelled or was interrupted, or while a part number is missing. A missing last part cannot be detected, so check the count. While the popup lists any export, a download that failed before its file name was known blocks sealing of every export: download that file again, then choose Dismiss on the failed entry. Seal is also disabled when the files of an export went to a different container than the one in settings, or to several.
 
-Clear finished keeps the entries of exports you have not sealed. Remove from list drops an export you do not intend to seal. Downloading a file of a sealed export again makes it unsealed, so seal it again when the copy finishes.
+Clear finished keeps the entries of exports you have not sealed, and such unnamed failures while an export is listed. Remove from list drops an export you do not intend to seal, along with the record of any earlier seal. Downloading a file of a sealed export again makes it unsealed, so seal it again when the copy finishes.
 
 ## Troubleshooting
 

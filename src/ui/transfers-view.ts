@@ -13,6 +13,7 @@ export interface TransferView {
   errorText: string | undefined;
   cancellable: boolean;
   dismissable: boolean;
+  blockNote: string | undefined;
 }
 
 export interface ExportView {
@@ -79,7 +80,7 @@ function isFailure(phase: TransferPhase): boolean {
   return phase === "failed" || phase === "interrupted";
 }
 
-export function toTransferView(transfer: Transfer, now: number): TransferView {
+export function toTransferView(transfer: Transfer, now: number, exportsListed = false): TransferView {
   const fraction = progressFraction(transfer);
   const failure = isFailure(transfer.phase);
   return {
@@ -94,6 +95,7 @@ export function toTransferView(transfer: Transfer, now: number): TransferView {
     errorText: failure ? (transfer.error?.message ?? "The transfer did not finish. Start the download again in Google Takeout.") : undefined,
     cancellable: !isTerminal(transfer.phase),
     dismissable: isDismissable(transfer),
+    blockNote: exportsListed && isDismissable(transfer) ? "Blocks sealing. Download this file again, then dismiss it." : undefined,
   };
 }
 
@@ -110,6 +112,14 @@ export function exportTitle(key: string): string {
   return Number.isNaN(time) ? `Export ${key}` : `Export of ${formatDateTime(time)}`;
 }
 
+function destinationText(destinations: readonly string[]): string {
+  const quoted = destinations.map((destination) => `"${destination}"`).join(", ");
+  if (destinations.length > 1) {
+    return `These files are in different containers: ${quoted}. Download the ones outside the container in settings again.`;
+  }
+  return `These files went to ${quoted}, not the container in settings. Restore that SAS URL, or download them again.`;
+}
+
 function blockerText(blocker: SealBlocker): string {
   switch (blocker.kind) {
     case "active":
@@ -118,6 +128,8 @@ function blockerText(blocker: SealBlocker): string {
       return `Download ${blocker.count} unfinished ${blocker.count === 1 ? "file" : "files"} again.`;
     case "unknown":
       return "A download with an unknown file name is unfinished. Wait for it, or download that file again and dismiss it.";
+    case "destination":
+      return destinationText(blocker.destinations);
     case "gaps":
       return `Missing parts: ${blocker.parts.join(", ")}. Download them first.`;
   }
@@ -145,4 +157,31 @@ export function toExportView(summary: ExportSummary): ExportView {
     sealDisabled: !open || summary.blocker !== undefined,
     removable: open && !summary.active,
   };
+}
+
+export interface Rendered {
+  transfers: readonly Pick<TransferView, "id" | "name" | "phase" | "phaseLabel">[];
+  exports: readonly Pick<ExportView, "key" | "title" | "stateLabel" | "errorText">[];
+}
+
+function transferChange(before: Rendered, after: Rendered): string | undefined {
+  const phases = new Map(before.transfers.map((view) => [view.id, view.phase]));
+  const changed = after.transfers.find((view) => phases.get(view.id) !== view.phase);
+  return changed && `${changed.name}: ${changed.phaseLabel}`;
+}
+
+function sealChange(before: Rendered, after: Rendered): string | undefined {
+  const state = (view: Rendered["exports"][number]): string => view.errorText ?? view.stateLabel;
+  const states = new Map(before.exports.map((view) => [view.key, state(view)]));
+  const changed = after.exports.find((view) => states.has(view.key) && states.get(view.key) !== state(view));
+  return changed && `${changed.title}: ${state(changed)}`;
+}
+
+// One message per render: a second write to the live region would replace the first.
+export function announcement(before: Rendered | undefined, after: Rendered): string | undefined {
+  if (!before) {
+    return undefined;
+  }
+  const changes = [transferChange(before, after), sealChange(before, after)].filter((change): change is string => change !== undefined);
+  return changes.length === 0 ? undefined : changes.map((change) => (change.endsWith(".") ? change : `${change}.`)).join(" ");
 }

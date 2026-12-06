@@ -1,10 +1,12 @@
 import { ext, type DownloadItemInfo, type ExtApi } from "./browser";
 import { formatBytes } from "./ui/format";
-import { isReady, loadConfig, type Config } from "./config";
+import { isReady, loadConfig, validateConfig, type Config } from "./config";
 import { resolveFilename } from "./filename";
 import { isTakeoutUrl } from "./protocol/takeout";
+import { containerDestination } from "./sas";
 import { putManifest, transload, TransloadError, type TransloadConfig, type TransloadResult } from "./transload";
 import { TransferStore, type TransferPatch } from "./transfers";
+import { firstProblem } from "./ui/setup";
 
 export interface BackgroundDeps {
   ext: ExtApi;
@@ -144,7 +146,7 @@ export function createBackground(deps: BackgroundDeps) {
     controllers.set(id, controller);
     startKeepalive();
     try {
-      await store.create(id, state.name);
+      await store.create(id, state.name, containerDestination(config.sasUrl));
       await notify(`gtr-${id}`, "Takeout transfer started", `Copying ${state.name} to Azure.`);
       const result = await runTransfer(id, item, url, config, state, controller.signal);
       await store.finish(id, "done", { name: state.name, bytesDone: result.bytes, bytesTotal: result.bytes });
@@ -158,12 +160,18 @@ export function createBackground(deps: BackgroundDeps) {
   }
 
   async function uploadManifest(key: string): Promise<void> {
-    const snapshot = await store.beginSeal(key);
+    const config = await loadConfig(api);
+    const snapshot = await store.beginSeal(key, containerDestination(config.sasUrl));
     if (!snapshot) {
       return;
     }
+    const problem = firstProblem(validateConfig(config, deps.now()));
+    if (problem !== undefined) {
+      await store.failSeal(key, `${problem} Check the extension settings, then seal again.`);
+      return;
+    }
     try {
-      await deps.putManifest(transloadConfig(await loadConfig(api)), key, snapshot.files);
+      await deps.putManifest(transloadConfig(config), key, snapshot.files);
       await store.finishSeal(key, snapshot);
     } catch (error) {
       await store.failSeal(key, error instanceof TransloadError ? error.message : "Sealing failed unexpectedly. Try again.");

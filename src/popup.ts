@@ -1,9 +1,10 @@
 import { uiExt } from "./browser";
 import { isReady, loadConfig, saveConfig, validateConfig, type Config } from "./config";
 import { clearableIds, SEALS_KEY, summarizeExports, TRANSFERS_KEY, type Seals, type Transfer } from "./transfers";
+import { containerDestination } from "./sas";
 import { byId, el } from "./ui/dom";
 import { firstProblem } from "./ui/setup";
-import { sortTransfers, toExportView, toTransferView, type ExportView, type TransferView } from "./ui/transfers-view";
+import { announcement, sortTransfers, toExportView, toTransferView, type ExportView, type Rendered, type TransferView } from "./ui/transfers-view";
 
 const api = uiExt;
 const switchButton = byId<HTMLButtonElement>("enabled");
@@ -17,9 +18,7 @@ const empty = byId("empty");
 const clearButton = byId<HTMLButtonElement>("clear-finished");
 const status = byId("status");
 
-let lastPhases = new Map<string, string>();
-let lastSeals = new Map<string, string>();
-let announced = false;
+let lastRendered: Rendered | undefined;
 
 function renderSwitch(config: Config, ready: boolean): void {
   switchButton.setAttribute("aria-checked", String(config.enabled));
@@ -90,28 +89,12 @@ function renderTransfer(view: TransferView): HTMLElement {
     item.append(actionButton("cancel", view.id, "Cancel", `Cancel ${view.name}`));
   }
   if (view.dismissable) {
-    item.append(el("p", "muted", "Blocks sealing. Download this file again, then dismiss it."), actionButton("dismiss", view.id, "Dismiss", `Dismiss ${view.name}`));
+    if (view.blockNote !== undefined) {
+      item.append(el("p", "muted", view.blockNote));
+    }
+    item.append(actionButton("dismiss", view.id, "Dismiss", `Dismiss ${view.name}`));
   }
   return item;
-}
-
-function announceChanges(transfers: readonly Transfer[]): void {
-  const phases = new Map(transfers.map((transfer) => [transfer.id, transfer.phase]));
-  const changed = transfers.find((transfer) => lastPhases.get(transfer.id) !== transfer.phase);
-  if (announced && changed) {
-    status.textContent = `${changed.name}: ${toTransferView(changed, Date.now()).phaseLabel}`;
-  }
-  lastPhases = phases;
-  announced = true;
-}
-
-function announceSeals(exports: readonly ExportView[]): void {
-  const states = new Map(exports.map((view) => [view.key, view.errorText ?? view.stateLabel]));
-  const changed = exports.find((view) => lastSeals.has(view.key) && lastSeals.get(view.key) !== states.get(view.key));
-  if (changed) {
-    status.textContent = `${changed.title}: ${states.get(changed.key)}`;
-  }
-  lastSeals = states;
 }
 
 interface Focus {
@@ -135,20 +118,28 @@ function restoreFocus({ action, target }: Focus): void {
   (document.querySelector<HTMLElement>(`[data-export="${CSS.escape(target)}"] h2`) ?? heading).focus();
 }
 
-function renderTransfers(transfers: readonly Transfer[], seals: Seals): void {
+function announce(rendered: Rendered): void {
+  const message = announcement(lastRendered, rendered);
+  if (message !== undefined) {
+    status.textContent = message;
+  }
+  lastRendered = rendered;
+}
+
+function renderTransfers(transfers: readonly Transfer[], seals: Seals, destination: string | undefined): void {
   const focused = currentFocus();
   const now = Date.now();
-  const exports = summarizeExports(transfers, seals).map(toExportView);
+  const exports = summarizeExports(transfers, seals, destination).map(toExportView);
+  const views = sortTransfers(transfers).map((transfer) => toTransferView(transfer, now, exports.length > 0));
   exportList.replaceChildren(...exports.map(renderExport));
   exportList.hidden = exports.length === 0;
-  list.replaceChildren(...sortTransfers(transfers).map((transfer) => renderTransfer(toTransferView(transfer, now))));
+  list.replaceChildren(...views.map(renderTransfer));
   empty.hidden = transfers.length > 0;
   clearButton.disabled = clearableIds(transfers, seals).length === 0;
   if (focused) {
     restoreFocus(focused);
   }
-  announceChanges(transfers);
-  announceSeals(exports);
+  announce({ transfers: views, exports });
 }
 
 async function readStored(): Promise<{ transfers: Transfer[]; seals: Seals }> {
@@ -160,7 +151,7 @@ async function refresh(): Promise<void> {
   const [config, { transfers, seals }] = await Promise.all([loadConfig(api), readStored()]);
   renderSwitch(config, isReady(config));
   renderBanner(config);
-  renderTransfers(transfers, seals);
+  renderTransfers(transfers, seals, containerDestination(config.sasUrl));
 }
 
 function openSettings(): void {

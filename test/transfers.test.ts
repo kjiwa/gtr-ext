@@ -202,6 +202,10 @@ describe("clearableIds", () => {
     expect(clearableIds(transfers, {})).toEqual(["y"]);
   });
 
+  it("releases an unfinished download with an unknown name while no export is listed", () => {
+    expect(clearableIds([entry("x", "download", { phase: "failed" }), entry("z", "download", { phase: "copying" })], {})).toEqual(["x"]);
+  });
+
   it("releases the entries of a sealed export", () => {
     expect(clearableIds([entry("a", part("1-001"))], { [KEY]: { phase: "sealed", files: [{ name: part("1-001"), size: 10 }], ids: ["a"] } })).toEqual(["a"]);
   });
@@ -270,5 +274,64 @@ describe("TransferStore seals", () => {
     const { fake, store } = sealStore(table(entry("a", part("1-001")), entry("b", part("1-002"), { phase: "copying" }), entry("c", "takeout-20261015T032157Z-1-001.zip")));
     await store.removeExport(KEY);
     expect(Object.keys(fake.store[TRANSFERS_KEY] as object).sort()).toEqual(["b", "c"]);
+  });
+});
+
+describe("export destination", () => {
+  const here = "acct/takeout";
+  const there = "acct/old";
+  const at = (id: string, index: string, destination?: string, overrides: Partial<Transfer> = {}): Transfer => entry(id, part(index), { ...(destination && { destination }), ...overrides });
+  const blocker = (transfers: Transfer[], current: string | undefined, seals: Seals = {}) => summarizeExports(transfers, seals, current)[0]!.blocker;
+
+  it("allows files in the current container and files with no recorded one", () => {
+    expect(blocker([at("a", "1-001", here), at("b", "1-002")], here)).toBeUndefined();
+    expect(blocker([at("a", "1-001")], here)).toBeUndefined();
+  });
+
+  it("blocks files that went to another container or to several", () => {
+    expect(blocker([at("a", "1-001", there)], here)).toEqual({ kind: "destination", destinations: [there] });
+    expect(blocker([at("a", "1-001", there), at("b", "1-002", here)], here)).toEqual({ kind: "destination", destinations: [there, here] });
+    expect(blocker([at("a", "1-001", there), at("b", "1-002", here)], undefined)).toEqual({ kind: "destination", destinations: [there, here] });
+  });
+
+  it("judges each file by its latest copy", () => {
+    expect(blocker([at("a", "1-001", there, { startedAt: 1 }), at("b", "1-001", here, { startedAt: 2 })], here)).toBeUndefined();
+  });
+
+  it("applies the container of an earlier seal to the files it still supplies", () => {
+    const seals: Seals = {
+      [KEY]: {
+        phase: "sealed",
+        files: [
+          { name: part("1-001"), size: 10 },
+          { name: part("1-002"), size: 10 },
+        ],
+        ids: [],
+        destination: there,
+      },
+    };
+    expect(blocker([at("c", "1-002", here)], here, seals)).toEqual({ kind: "destination", destinations: [there, here] });
+  });
+
+  it("records the destination on the transfer and the seal", async () => {
+    const fake = fakeExt();
+    const store = new TransferStore(fake.api.storage.local, () => 1);
+    await store.create("a", part("1-001"), here);
+    await store.finish("a", "done", { bytesTotal: 10 });
+    expect(await store.beginSeal(KEY, there)).toBeUndefined();
+    const snapshot = await store.beginSeal(KEY, here);
+    await store.finishSeal(KEY, snapshot!);
+    expect((fake.store[TRANSFERS_KEY] as Record<string, Transfer>)["a"]?.destination).toBe(here);
+    expect((fake.store[SEALS_KEY] as Seals)[KEY]?.destination).toBe(here);
+  });
+});
+
+describe("removeExport", () => {
+  it("forgets the seal record with the entries", async () => {
+    const seal = { phase: "failed", files: [], ids: [] };
+    const fake = fakeExt({ [TRANSFERS_KEY]: { a: entry("a", part("1-001")) }, [SEALS_KEY]: { [KEY]: seal, "20261015T032157Z": seal } });
+    await new TransferStore(fake.api.storage.local).removeExport(KEY);
+    expect(Object.keys(fake.store[SEALS_KEY] as object)).toEqual(["20261015T032157Z"]);
+    expect(fake.store[TRANSFERS_KEY]).toEqual({});
   });
 });
