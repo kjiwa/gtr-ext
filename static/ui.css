@@ -211,6 +211,7 @@ select {
   border: 1px solid var(--border-strong);
   border-radius: var(--radius);
   background: var(--bg);
+  text-overflow: ellipsis;
 }
 
 input[aria-invalid="true"] {
@@ -239,6 +240,10 @@ code {
   background: var(--surface);
   font-size: var(--text-sm);
   overflow-wrap: anywhere;
+}
+
+.notice .button {
+  margin-top: var(--space-2);
 }
 
 .notice.ok {

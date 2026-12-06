@@ -81,7 +81,8 @@ function renderExport(view: ExportView): HTMLElement {
   }
   const seal = actionButton("seal", view.key, view.sealLabel, `${view.sealLabel} ${view.title}`, "button primary");
   seal.disabled = !sealEnabled(view, listed.get(view.key) ?? "");
-  if (view.countField) {
+  // A blocked card asks for no count, but keeps one already being typed through a passing blocker.
+  if (view.countField && (view.sealable || listed.has(view.key))) {
     item.append(renderCountField(view, title.id, seal));
   }
   const actions = el("div", "export-actions", seal);
