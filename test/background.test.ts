@@ -6,7 +6,7 @@ import { fakeExt, type FakeExt } from "./fake-ext";
 
 const NOW = Date.parse("2026-01-01T00:00:00Z");
 const SAS = "https://gtrtest.blob.core.windows.net/takeouts?sp=racw&se=2026-01-02T00%3A00%3A00Z&sig=SIG%3D";
-const READY = { enabled: true, proxyBase: "https://proxy.example.com", secret: "s3cret", sasUrl: SAS };
+const READY = { enabled: true, proxyBase: "https://proxy.example.com", secret: "A".repeat(43), sasUrl: SAS };
 const TAKEOUT = "https://takeout.google.com/takeout/download?j=abc";
 
 type TransloadFn = BackgroundDeps["transload"];
@@ -104,7 +104,7 @@ describe("interception", () => {
     await bg.onCreated({ id: 2, url: TAKEOUT });
     expect(fake.cancelled).toEqual([]);
     expect(fake.notices).toHaveLength(1);
-    expect(fake.notices[0]?.message).toBe("GTR is on but setup is incomplete. Open the extension settings.");
+    expect(fake.notices[0]?.message).toBe("Enter the shared secret, or generate one. Open the extension settings to finish setup.");
     clock.now += 60_000;
     await bg.onCreated({ id: 3, url: TAKEOUT });
     expect(fake.notices).toHaveLength(2);

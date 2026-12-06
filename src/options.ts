@@ -43,11 +43,7 @@ function showProblems(problems: ConfigProblems, onlyFilled: boolean): void {
 
 function renderSasNotice(): void {
   const notice = sasExpiryNotice(sasInput.value, Date.now());
-  if (notice === undefined || notice.level === "danger") {
-    showNotice(byId("sas-notice"), undefined, "");
-    return;
-  }
-  showNotice(byId("sas-notice"), notice.level, notice.text);
+  showNotice(byId("sas-notice"), notice?.level, notice?.text ?? "");
 }
 
 function validProxyBase(): string | undefined {

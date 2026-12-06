@@ -3,7 +3,7 @@ import { generateSecret, isReady, loadConfig, saveConfig, validateConfig, type C
 import { fakeExt } from "./fake-ext";
 
 const NOW = Date.parse("2026-01-01T00:00:00Z");
-const GOOD: Config = { enabled: true, proxyBase: "https://proxy.example.com", secret: "s3cret", sasUrl: "https://gtrtest.blob.core.windows.net/takeouts?sp=racw&se=2026-01-02T00%3A00%3A00Z&sig=SIG%3D", accessTier: "Archive" };
+const GOOD: Config = { enabled: true, proxyBase: "https://proxy.example.com", secret: "A".repeat(43), sasUrl: "https://gtrtest.blob.core.windows.net/takeouts?sp=racw&se=2026-01-02T00%3A00%3A00Z&sig=SIG%3D", accessTier: "Archive" };
 
 describe("loadConfig and saveConfig", () => {
   it("defaults to disabled with empty fields", async () => {
@@ -41,6 +41,10 @@ describe("validateConfig", () => {
 
   it("explains a bad proxy URL in a full sentence", () => {
     expect(validateConfig({ ...GOOD, proxyBase: "http://proxy.example.com" }, NOW).proxyBase).toBe("Proxy URL must use https.");
+  });
+
+  it.each(["short", "A".repeat(42), `${"A".repeat(42)}+`, `${"A".repeat(43)} `])("rejects the weak secret %j", (secret) => {
+    expect(validateConfig({ ...GOOD, secret }, NOW).secret).toMatch(/at least 43/);
   });
 
   it("explains an expired SAS", () => {

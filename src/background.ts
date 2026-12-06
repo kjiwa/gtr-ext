@@ -1,6 +1,6 @@
 import { ext, type DownloadItemInfo, type ExtApi } from "./browser";
 import { formatBytes } from "./ui/format";
-import { isReady, loadConfig, validateConfig, type Config } from "./config";
+import { loadConfig, validateConfig, type Config } from "./config";
 import { resolveFilename } from "./filename";
 import { isTakeoutUrl } from "./protocol/takeout";
 import { containerDestination } from "./sas";
@@ -50,7 +50,7 @@ function isMessage(message: unknown): message is Message {
     case "removeExport":
       return typeof candidate.key === "string";
     default:
-      return candidate?.type === "clearFinished";
+      return candidate?.type === "clearFinished" || candidate?.type === "wake";
   }
 }
 
@@ -84,13 +84,13 @@ export function createBackground(deps: BackgroundDeps) {
     await api.notifications.create(id, { type: "basic", iconUrl: api.runtime.getURL(ICON_PATH), title, message }).catch(() => undefined);
   }
 
-  async function notifyIncompleteSetup(): Promise<void> {
+  async function notifyIncompleteSetup(problem: string): Promise<void> {
     const at = deps.now();
     if (at - lastSetupNotice < SETUP_NOTICE_INTERVAL_MS) {
       return;
     }
     lastSetupNotice = at;
-    await notify(SETUP_NOTICE_ID, "Takeout transfer not started", "GTR is on but setup is incomplete. Open the extension settings.");
+    await notify(SETUP_NOTICE_ID, "Takeout transfer not started", `${problem} Open the extension settings to finish setup.`);
   }
 
   async function discardDownload(id: number): Promise<void> {
@@ -225,8 +225,9 @@ export function createBackground(deps: BackgroundDeps) {
     if (!config.enabled || !isTakeoutUrl(url)) {
       return;
     }
-    if (!isReady(config, deps.now())) {
-      await notifyIncompleteSetup();
+    const problem = firstProblem(validateConfig(config, deps.now()));
+    if (problem !== undefined) {
+      await notifyIncompleteSetup(problem);
       return;
     }
     await handleTakeoutDownload(item, url, config);

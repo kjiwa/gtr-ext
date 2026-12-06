@@ -10,6 +10,7 @@ export interface SasNotice {
 
 const WARN_WITHIN_MS = 24 * 60 * 60 * 1000;
 
+// Silent for an unusable URL: the field error already says why.
 export function sasExpiryNotice(sasUrl: string, now: number): SasNotice | undefined {
   if (sasUrl.trim() === "") {
     return undefined;
@@ -26,7 +27,7 @@ export function sasExpiryNotice(sasUrl: string, now: number): SasNotice | undefi
     return { level: "ok", text: `Valid until ${when}.` };
   } catch (error) {
     if (error instanceof SasError) {
-      return { level: "danger", text: error.message };
+      return undefined;
     }
     throw error;
   }

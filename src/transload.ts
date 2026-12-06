@@ -73,6 +73,7 @@ const AZURE_CODE = /<Code>([A-Za-z0-9]+)<\/Code>/;
 const AZURE_ERRORS: Record<string, { code: TransloadErrorCode; message: string }> = {
   AuthenticationFailed: { code: "azure_rejected", message: "Azure rejected the SAS URL (expired or missing permissions)." },
   AuthorizationFailure: { code: "azure_rejected", message: "Azure denied the request. Check the SAS permissions and the storage account firewall." },
+  BlobArchived: { code: "azure_rejected", message: "Azure already holds an archived file with this name, and an archived file cannot be overwritten. Keep that copy, or delete it in Azure and start the download again in Google Takeout." },
   ContainerNotFound: { code: "azure_rejected", message: "Azure container not found. Check the SAS URL." },
   CannotVerifyCopySource: { code: "source_unavailable", message: "Azure could not read the Takeout archive through the proxy. The ticket may have expired or Google refused the cookie." },
 };
@@ -273,7 +274,8 @@ export async function transload(config: TransloadConfig, job: TransloadJob, opti
   const { signal } = options;
   const base = baseFetch(options.fetch);
   const fetchFn = retrying(base, { now, ...options.retry });
-  const stageFetch = retrying(base, { now, ...options.retry, extraStatuses: [409] });
+  const isArchived = (response: Response): boolean => response.headers.get("x-ms-error-code") === "BlobArchived";
+  const stageFetch = retrying(base, { now, ...options.retry, extraStatuses: [409], isFinal: isArchived });
   const proxyBase = normalizeProxyBase(config.proxyBase);
 
   if (signal?.aborted) {

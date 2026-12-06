@@ -49,8 +49,8 @@ function parseContainer(url: URL): string {
 }
 
 function requireWritePermission(permissions: string | undefined): void {
-  if (permissions !== undefined && !/[wc]/.test(permissions)) {
-    throw new SasError("missing_permissions", "The SAS URL needs write (w) or create (c) permission.");
+  if (permissions !== undefined && !permissions.includes("w")) {
+    throw new SasError("missing_permissions", "The SAS URL needs write (w) permission.");
   }
 }
 

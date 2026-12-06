@@ -2,7 +2,7 @@ import { describe, expect, it } from "vitest";
 import { describeConnectionResult, proxyOriginPattern, testConnection } from "../src/ui/connection";
 import { formatBytes, formatSpeed } from "../src/ui/format";
 import { sasExpiryNotice } from "../src/ui/sas-notice";
-import { firstProblem } from "../src/ui/setup";
+import { firstProblem, switchLocked } from "../src/ui/setup";
 import { announcement, exportTitle, listedCount, phaseLabel, refusalText, sealEnabled, progressFraction, sortTransfers, toExportView, toTransferView } from "../src/ui/transfers-view";
 import type { ExportSummary, Transfer } from "../src/transfers";
 
@@ -182,6 +182,17 @@ describe("firstProblem", () => {
   });
 });
 
+describe("switchLocked", () => {
+  it.each([
+    [false, false, true],
+    [true, false, false],
+    [false, true, false],
+    [true, true, false],
+  ])("with the switch on=%s and setup ready=%s is locked=%s", (enabled, ready, locked) => {
+    expect(switchLocked(enabled, ready)).toBe(locked);
+  });
+});
+
 describe("sasExpiryNotice", () => {
   const sas = (expiry: string): string => `https://acct.blob.core.windows.net/box?sp=racw&se=${encodeURIComponent(expiry)}&sig=SIG`;
 
@@ -199,9 +210,9 @@ describe("sasExpiryNotice", () => {
     expect(sasExpiryNotice(sas("2026-01-01T23:00:00Z"), NOW)?.level).toBe("warn");
   });
 
-  it("reports expired and malformed URLs as danger", () => {
-    expect(sasExpiryNotice(sas("2025-12-31T00:00:00Z"), NOW)).toMatchObject({ level: "danger", text: expect.stringContaining("expired") });
-    expect(sasExpiryNotice("nope", NOW)?.level).toBe("danger");
+  it("is silent for expired and malformed URLs, which the field error reports", () => {
+    expect(sasExpiryNotice(sas("2025-12-31T00:00:00Z"), NOW)).toBeUndefined();
+    expect(sasExpiryNotice("nope", NOW)).toBeUndefined();
   });
 
   it("accepts a SAS without expiry", () => {

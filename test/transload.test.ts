@@ -193,6 +193,14 @@ describe("stageBlock", () => {
     expect(error.message).not.toContain("SIG");
   });
 
+  it("says an archived blob cannot be overwritten", async () => {
+    const { fetchFn } = fakeFetch(() => azureXml(409, "BlobArchived"));
+    const error = (await stageBlock(fetchFn, TARGET, block, "s").catch((e: unknown) => e)) as TransloadError;
+    expect(error.code).toBe("azure_rejected");
+    expect(error.message).toMatch(/archived file cannot be overwritten/);
+    expect(error.message).not.toContain("BlobArchived");
+  });
+
   it("maps a proxy 401 to proxy_rejected", async () => {
     const { fetchFn } = fakeFetch(() => new Response(null, { status: 401 }));
     expect(await codeOf(stageBlock(fetchFn, TARGET, block, "s"))).toBe("proxy_rejected");
@@ -316,6 +324,14 @@ describe("transload", () => {
     const failing = proxyAndAzure(MIB, (call) => (call.url.includes("comp=blocklist") ? azureXml(409, "Conflict") : undefined));
     expect(await codeOf(transload(CONFIG, JOB, { blockSizeMiB: 1, fetch: failing.fetchFn, now: () => NOW, retry }))).toBe("azure_rejected");
     expect(failing.calls.filter((call) => call.url.includes("comp=blocklist"))).toHaveLength(1);
+  });
+
+  it("does not retry a 409 for an archived blob", async () => {
+    const archived = (): Response => new Response("<Error><Code>BlobArchived</Code></Error>", { status: 409, headers: { "x-ms-error-code": "BlobArchived" } });
+    const { fetchFn, calls } = proxyAndAzure(MIB, (call) => (call.url.includes("comp=block&") ? archived() : undefined));
+    const error = (await transload(CONFIG, JOB, { blockSizeMiB: 1, fetch: fetchFn, now: () => NOW, retry }).catch((e: unknown) => e)) as TransloadError;
+    expect(error.message).toMatch(/archived file cannot be overwritten/);
+    expect(calls.filter((call) => call.url.includes("comp=block&"))).toHaveLength(1);
   });
 
   it("aborts in-flight blocks when the caller's signal fires", async () => {

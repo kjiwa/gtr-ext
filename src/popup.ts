@@ -4,7 +4,7 @@ import { clearableIds, readSeals, readTransfers, summarizeExports, type Seals, t
 import type { Message } from "./messages";
 import { containerDestination } from "./sas";
 import { byId, el } from "./ui/dom";
-import { firstProblem } from "./ui/setup";
+import { firstProblem, switchLocked } from "./ui/setup";
 import { announcement, listedCount, sealEnabled, sortTransfers, toExportView, toTransferView, type ExportView, type Rendered, type TransferView } from "./ui/transfers-view";
 
 const api = uiExt;
@@ -25,7 +25,7 @@ let lastRendered: Rendered | undefined;
 
 function renderSwitch(config: Config, ready: boolean): void {
   switchButton.setAttribute("aria-checked", String(config.enabled));
-  switchButton.disabled = !ready;
+  switchButton.disabled = switchLocked(config.enabled, ready);
   switchState.textContent = config.enabled ? "On" : "Off";
 }
 
@@ -243,6 +243,8 @@ function main(): void {
       void refresh();
     }
   });
+  // Only a message starts a stopped worker, which then marks the copies it lost as interrupted.
+  send({ type: "wake" });
   void refresh();
 }
 
