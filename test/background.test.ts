@@ -349,6 +349,55 @@ describe("sealing", () => {
     expect(called).toBe(false);
   });
 
+  function failingSealWrites(fake: FakeExt, allowed: number): { restore: () => void } {
+    const set = fake.api.storage.local.set;
+    let writes = 0;
+    fake.api.storage.local.set = async (items) => {
+      if (SEALS_KEY in items && (writes += 1) > allowed) {
+        throw new Error("quota");
+      }
+      await set(items);
+    };
+    return { restore: () => void (fake.api.storage.local.set = set) };
+  }
+
+  it.each([
+    ["the seal cannot start", 0],
+    ["the outcome cannot be recorded", 1],
+  ])("notifies when %s", async (_name, allowed) => {
+    const { fake, bg, intervals } = harness(succeeding(), initial);
+    await bg.onWake();
+    failingSealWrites(fake, allowed);
+    bg.onMessage({ type: "seal", key, listed: 1 });
+    await until(() => fake.notices.some((notice) => notice.title === "Export not sealed"));
+    await until(() => intervals[0]!.cleared);
+  });
+
+  it("fails a seal left pending by a lost write when the popup next opens", async () => {
+    const { fake, bg, seals } = harness(succeeding(), initial);
+    await bg.onWake();
+    const writes = failingSealWrites(fake, 1);
+    bg.onMessage({ type: "seal", key, listed: 1 });
+    await until(() => fake.notices.length === 1);
+    expect(seals()[key]?.phase).toBe("pending");
+    writes.restore();
+    bg.onMessage({ type: "wake" });
+    await until(() => seals()[key]?.phase === "failed");
+  });
+
+  it("leaves a running seal alone when the popup opens", async () => {
+    const gate = deferred();
+    const { bg, seals } = harness(succeeding(), initial, async () => gate.promise);
+    bg.onMessage({ type: "seal", key, listed: 1 });
+    bg.onMessage({ type: "wake" });
+    await until(() => seals()[key]?.phase === "pending");
+    bg.onMessage({ type: "wake" });
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    expect(seals()[key]?.phase).toBe("pending");
+    gate.resolve();
+    await until(() => seals()[key]?.phase === "sealed");
+  });
+
   it("ignores a seal message without a count", async () => {
     const { bg, seals } = harness(succeeding(), initial);
     bg.onMessage({ type: "seal", key });

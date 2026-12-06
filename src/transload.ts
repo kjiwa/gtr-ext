@@ -124,12 +124,13 @@ async function azureError(response: Response, step: string): Promise<TransloadEr
   if (response.status === 401) {
     return new TransloadError("proxy_rejected", "The proxy rejected the secret. Check it in the extension settings, then try again.");
   }
-  const azureCode = AZURE_CODE.exec(await readBodySnippet(response))?.[1];
+  const azureCode = AZURE_CODE.exec(await readBodySnippet(response))?.[1] ?? response.headers.get("x-ms-error-code") ?? undefined;
   const known = azureCode === undefined ? undefined : AZURE_ERRORS[azureCode];
   if (known) {
     return new TransloadError(known.code, known.message);
   }
-  return new TransloadError("azure_rejected", `Azure returned HTTP ${response.status} while ${step}. Try again.`);
+  const cause = azureCode === undefined ? "" : ` (${azureCode})`;
+  return new TransloadError("azure_rejected", `Azure returned HTTP ${response.status} while ${step}. Try again.${cause}`);
 }
 
 const SIGN_IN_MESSAGE = "Google did not return the archive. Sign in to Google, then start the download again.";

@@ -25,6 +25,7 @@ export interface ExportView {
   sizeText: string;
   noteText: string | undefined;
   errorText: string | undefined;
+  statusText: string;
   sealLabel: string;
   fileCount: number;
   countField: boolean;
@@ -117,9 +118,9 @@ export function exportTitle(key: string): string {
 function destinationText(destinations: readonly string[]): string {
   const quoted = destinations.map((destination) => `"${destination}"`).join(", ");
   if (destinations.length > 1) {
-    return `These files are in different containers: ${quoted}. Download the ones outside the container in settings again.`;
+    return `These files are in different containers: ${quoted}. Download the ones outside the container in settings again, or choose Remove from list and start over.`;
   }
-  return `These files went to ${quoted}, not the container in settings. Restore that SAS URL, or download them again.`;
+  return `These files went to ${quoted}, not the container in settings. Restore that SAS URL, or choose Remove from list and download them again.`;
 }
 
 export function refusalText(refusal: SealRefusal): string {
@@ -166,6 +167,7 @@ export function toExportView(summary: ExportSummary): ExportView {
     sizeText: `${formatBytes(summary.totalBytes)} in total`,
     noteText: noteText(summary),
     errorText: open && !summary.blocker ? summary.error : undefined,
+    statusText: (open ? summary.error : undefined) ?? STATE_LABELS[summary.state],
     sealLabel: summary.state === "sealed" ? "Sealed" : "Seal",
     fileCount: summary.fileCount,
     countField: open,
@@ -176,7 +178,7 @@ export function toExportView(summary: ExportSummary): ExportView {
 
 export interface Rendered {
   transfers: readonly Pick<TransferView, "id" | "name" | "phase" | "phaseLabel">[];
-  exports: readonly Pick<ExportView, "key" | "title" | "stateLabel" | "errorText">[];
+  exports: readonly Pick<ExportView, "key" | "title" | "statusText">[];
 }
 
 function transferChange(before: Rendered, after: Rendered): string | undefined {
@@ -186,10 +188,9 @@ function transferChange(before: Rendered, after: Rendered): string | undefined {
 }
 
 function sealChange(before: Rendered, after: Rendered): string | undefined {
-  const state = (view: Rendered["exports"][number]): string => view.errorText ?? view.stateLabel;
-  const states = new Map(before.exports.map((view) => [view.key, state(view)]));
-  const changed = after.exports.find((view) => states.has(view.key) && states.get(view.key) !== state(view));
-  return changed && `${changed.title}: ${state(changed)}`;
+  const states = new Map(before.exports.map((view) => [view.key, view.statusText]));
+  const changed = after.exports.find((view) => states.has(view.key) && states.get(view.key) !== view.statusText);
+  return changed && `${changed.title}: ${changed.statusText}`;
 }
 
 // One message per render: a second write to the live region would replace the first.

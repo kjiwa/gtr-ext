@@ -59,7 +59,7 @@ async function codeOf(promise: Promise<unknown>): Promise<TransloadErrorCode | u
   return undefined;
 }
 
-const NEXT_STEP = /(then try again|Try again|in Google Takeout|then start the download again|with a smaller file size)\.$/;
+const NEXT_STEP = /(then try again|Try again|in Google Takeout|then start the download again|with a smaller file size)\.( \([A-Za-z0-9]+\))?$/;
 
 describe("failure messages", () => {
   it.each(["AuthenticationFailed", "AuthorizationFailure", "ContainerNotFound", "CannotVerifyCopySource", "BlobArchived", "Unknown"])("end with the next step for %s", async (azureCode) => {
@@ -204,7 +204,7 @@ describe("stageBlock", () => {
     [403, "AuthorizationFailure", "azure_rejected", /firewall/],
     [404, "ContainerNotFound", "azure_rejected", /container not found/i],
     [409, "CannotVerifyCopySource", "source_unavailable", /download link may have expired/],
-    [400, "InvalidQueryParameterValue", "azure_rejected", /^Azure returned HTTP 400 while copying piece 2\. Try again\.$/],
+    [400, "InvalidQueryParameterValue", "azure_rejected", /^Azure returned HTTP 400 while copying piece 2\. Try again\. \(InvalidQueryParameterValue\)$/],
   ] as const)("maps Azure %i %s", async (status, azureCode, code, message) => {
     const { fetchFn } = fakeFetch(() => azureXml(status, azureCode));
     const error = (await stageBlock(fetchFn, TARGET, block, "s").catch((e: unknown) => e)) as TransloadError;
@@ -212,6 +212,11 @@ describe("stageBlock", () => {
     expect(error.message).toMatch(message);
     expect(error.message).not.toContain("LEAK");
     expect(error.message).not.toContain("SIG");
+  });
+
+  it("takes the error code from the header when the body has none", async () => {
+    const { fetchFn } = fakeFetch(() => new Response(null, { status: 409, headers: { "x-ms-error-code": "LeaseIdMissing" } }));
+    await expect(stageBlock(fetchFn, TARGET, block, "s")).rejects.toThrow(/Try again\. \(LeaseIdMissing\)$/);
   });
 
   it("says an archived blob cannot be overwritten", async () => {
@@ -260,7 +265,7 @@ describe("commitBlockList", () => {
 
   it("maps a rejected commit", async () => {
     const { fetchFn } = fakeFetch(() => azureXml(400, "InvalidBlockList"));
-    expect((await commitBlockList(fetchFn, TARGET, planBlocks(1, 1)).catch((e: unknown) => e)) as TransloadError).toMatchObject({ code: "azure_rejected", message: "Azure returned HTTP 400 while saving the file. Try again." });
+    expect((await commitBlockList(fetchFn, TARGET, planBlocks(1, 1)).catch((e: unknown) => e)) as TransloadError).toMatchObject({ code: "azure_rejected", message: "Azure returned HTTP 400 while saving the file. Try again. (InvalidBlockList)" });
   });
 });
 
@@ -453,7 +458,7 @@ describe("putManifest", () => {
 
   it("maps a rejected upload", async () => {
     const { fetchFn } = fakeFetch(() => azureXml(403, "AuthorizationPermissionMismatch"));
-    await expect(putManifest(CONFIG, key, files, { fetch: fetchFn, now: () => NOW, retry })).rejects.toMatchObject({ code: "azure_rejected", message: "Azure returned HTTP 403 while uploading the list of files. Try again." });
+    await expect(putManifest(CONFIG, key, files, { fetch: fetchFn, now: () => NOW, retry })).rejects.toMatchObject({ code: "azure_rejected", message: "Azure returned HTTP 403 while uploading the list of files. Try again. (AuthorizationPermissionMismatch)" });
   });
 
   it("rejects an expired SAS before any request", async () => {

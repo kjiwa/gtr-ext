@@ -207,9 +207,11 @@ export function clearableIds(transfers: readonly Transfer[], seals: Seals): stri
 type Table = Record<string, Transfer>;
 
 // A record that has listed files stays, so a later seal of the export still lists every sealed file.
-function forgetEntries(seals: Seals, key: string): void {
+// One made against another container goes: it would block the export even after every file is copied again.
+function forgetEntries(seals: Seals, key: string, current: string | undefined): void {
   const seal = seals[key];
-  if (seal?.files.length === 0) {
+  const elsewhere = current !== undefined && seal?.destination !== undefined && seal.destination !== current;
+  if (seal?.files.length === 0 || elsewhere) {
     delete seals[key];
   } else if (seal) {
     seal.phase = "sealed";
@@ -258,12 +260,15 @@ export class TransferStore {
     });
   }
 
-  async finish(id: string, phase: TerminalPhase, extra: TransferPatch & { error?: TransferError } = {}): Promise<void> {
+  finish(id: string, phase: TerminalPhase, extra: TransferPatch & { error?: TransferError } = {}): Promise<void> {
     this.lastWrite.delete(id);
-    await this.mutate((table) => {
+    return this.enqueue(async () => {
+      const table = await readTransfers(this.storage);
       const transfer = table[id];
       if (transfer) {
         Object.assign(transfer, { ...extra, phase });
+        await this.storage.set({ [TRANSFERS_KEY]: table });
+        await this.clearSealError(exportKey(transfer.name));
       }
     });
   }
@@ -287,7 +292,7 @@ export class TransferStore {
     });
   }
 
-  removeExport(key: string): Promise<void> {
+  removeExport(key: string, current?: string): Promise<void> {
     return this.enqueue(async () => {
       const [table, seals] = [await readTransfers(this.storage), await readSeals(this.storage)];
       for (const [id, transfer] of Object.entries(table)) {
@@ -295,7 +300,7 @@ export class TransferStore {
           delete table[id];
         }
       }
-      forgetEntries(seals, key);
+      forgetEntries(seals, key, current);
       await this.storage.set({ [TRANSFERS_KEY]: table, [SEALS_KEY]: seals });
     });
   }
@@ -342,13 +347,27 @@ export class TransferStore {
         }
       }
     });
-    await this.mutateSeals((seals) => {
+    await this.failPendingSeals();
+  }
+
+  failPendingSeals(): Promise<void> {
+    return this.mutateSeals((seals) => {
       for (const seal of Object.values(seals)) {
         if (seal.phase === "pending") {
           Object.assign(seal, { phase: "failed", error: SEAL_INTERRUPTED_MESSAGE });
         }
       }
     });
+  }
+
+  // A seal error describes the files as they were, so a changed file retires it.
+  private async clearSealError(key: string | undefined): Promise<void> {
+    const seals = await readSeals(this.storage);
+    const seal = key === undefined ? undefined : seals[key];
+    if (seal?.error !== undefined) {
+      delete seal.error;
+      await this.storage.set({ [SEALS_KEY]: seals });
+    }
   }
 
   private mutateSeals(change: (seals: Seals) => void): Promise<void> {

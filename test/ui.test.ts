@@ -132,6 +132,13 @@ describe("export view", () => {
     expect(toExportView({ ...base, state: "sealed" })).toMatchObject({ stateLabel: "Sealed", sealLabel: "Sealed", sealable: false, countField: false, removable: false });
   });
 
+  it("announces a seal error the same way with and without a blocker", () => {
+    const blocked = toExportView({ ...base, error: "boom", blocker: { kind: "unknown" } });
+    const clear = toExportView({ ...base, error: "boom" });
+    expect(announcement({ transfers: [], exports: [clear] }, { transfers: [], exports: [blocked] })).toBeUndefined();
+    expect(announcement({ transfers: [], exports: [blocked] }, { transfers: [], exports: [clear] })).toBeUndefined();
+  });
+
   it("hides a seal error while a blocker shows", () => {
     expect(toExportView({ ...base, error: "boom", blocker: { kind: "active", count: 1 } }).errorText).toBeUndefined();
   });
@@ -147,15 +154,15 @@ describe("destination blocker", () => {
 
   it("names the other container, or every container when mixed", () => {
     const note = (destinations: string[]) => toExportView({ ...base, blocker: { kind: "destination", destinations } });
-    expect(note(["acct/old"]).noteText).toBe('These files went to "acct/old", not the container in settings. Restore that SAS URL, or download them again.');
-    expect(note(["acct/old", "acct/new"]).noteText).toBe('These files are in different containers: "acct/old", "acct/new". Download the ones outside the container in settings again.');
+    expect(note(["acct/old"]).noteText).toBe('These files went to "acct/old", not the container in settings. Restore that SAS URL, or choose Remove from list and download them again.');
+    expect(note(["acct/old", "acct/new"]).noteText).toBe('These files are in different containers: "acct/old", "acct/new". Download the ones outside the container in settings again, or choose Remove from list and start over.');
     expect(note(["acct/old"]).sealable).toBe(false);
   });
 });
 
 describe("announcement", () => {
   const file = (phase: Transfer["phase"]) => toTransferView(transfer({ phase }), NOW);
-  const group = (stateLabel: string, errorText?: string) => ({ key: "k", title: "Export of today", stateLabel, errorText });
+  const group = (statusText: string) => ({ key: "k", title: "Export of today", statusText });
 
   it("is silent on the first render and when nothing changed", () => {
     const now = { transfers: [file("done")], exports: [group("Not sealed")] };
@@ -166,7 +173,7 @@ describe("announcement", () => {
   it("combines a transfer change and a seal change into one message", () => {
     const before = { transfers: [file("committing")], exports: [group("Sealing")] };
     expect(announcement(before, { transfers: [file("done")], exports: [group("Sealed")] })).toBe("a.zip: Done. Export of today: Sealed.");
-    expect(announcement(before, { transfers: before.transfers, exports: [group("Not sealed", "Azure denied the request.")] })).toBe("Export of today: Azure denied the request.");
+    expect(announcement(before, { transfers: before.transfers, exports: [group("Azure denied the request.")] })).toBe("Export of today: Azure denied the request.");
   });
 
   it("announces a new transfer but not a newly listed export", () => {

@@ -164,8 +164,9 @@ export function createBackground(deps: BackgroundDeps) {
     await notify(`gtr-seal-${key}`, title, `${exportTitle(key)}: ${detail}`);
   }
 
+  // The notification is the only report left when storage refuses the record.
   async function failSeal(key: string, reason: string): Promise<void> {
-    await store.failSeal(key, reason);
+    await store.failSeal(key, reason).catch(() => undefined);
     await notifySeal(key, "Export not sealed", reason);
   }
 
@@ -184,13 +185,9 @@ export function createBackground(deps: BackgroundDeps) {
       await failSeal(key, `${problem} Check the extension settings, then seal again.`);
       return;
     }
-    try {
-      await deps.putManifest(transloadConfig(config), key, snapshot.files);
-      await store.finishSeal(key, snapshot);
-      await notifySeal(key, "Export sealed", `${files(snapshot.files.length)}.`);
-    } catch (error) {
-      await failSeal(key, error instanceof TransloadError ? error.message : "Sealing failed unexpectedly. Try again.");
-    }
+    await deps.putManifest(transloadConfig(config), key, snapshot.files);
+    await store.finishSeal(key, snapshot);
+    await notifySeal(key, "Export sealed", `${files(snapshot.files.length)}.`);
   }
 
   async function startSeal(key: string, listed: number): Promise<void> {
@@ -207,15 +204,30 @@ export function createBackground(deps: BackgroundDeps) {
   }
 
   async function sealExport(key: string, listed: number): Promise<void> {
-    await ready;
     sealing += 1;
     startKeepalive();
     try {
+      await ready;
       await startSeal(key, listed);
+    } catch (error) {
+      await failSeal(key, error instanceof TransloadError ? error.message : "Sealing failed unexpectedly. Open the popup and try again.");
     } finally {
       sealing -= 1;
       stopKeepaliveIfIdle();
     }
+  }
+
+  // With no seal running, a pending record is one whose outcome could not be written.
+  async function recoverSeals(): Promise<void> {
+    await ready;
+    if (sealing === 0) {
+      await store.failPendingSeals();
+    }
+  }
+
+  async function removeExport(key: string): Promise<void> {
+    const config = await loadConfig(api);
+    await store.removeExport(key, containerDestination(config.sasUrl));
   }
 
   async function onCreated(item: DownloadItemInfo): Promise<void> {
@@ -248,10 +260,13 @@ export function createBackground(deps: BackgroundDeps) {
         void sealExport(message.key, message.listed);
         break;
       case "removeExport":
-        void store.removeExport(message.key);
+        void removeExport(message.key);
         break;
       case "clearFinished":
         void store.clearFinished();
+        break;
+      case "wake":
+        void recoverSeals().catch(() => undefined);
         break;
     }
   }

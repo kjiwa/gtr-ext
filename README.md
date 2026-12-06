@@ -87,7 +87,7 @@ The extension cannot tell how many files an export has, so Seal needs that numbe
 
 Seal also stays off while a file of the export is copying, has failed, was cancelled or was interrupted, or while a part number is missing. Missing parts are found only below the highest part number of each numbered group: a missing last part, or a group with no file at all, goes undetected, so take the count from Google Takeout rather than from the popup. While the popup lists any export, a download that failed before its file name was known blocks sealing of every export: download that file again, then choose Dismiss on the failed entry. Seal is also off when the files of an export went to a different container than the one in settings, or to several.
 
-Clear finished keeps the entries of exports you have not sealed, and such unnamed failures while an export is listed. Remove from list drops the entries of an export but keeps the record of an earlier seal, so sealing it again after another download still lists every sealed file. Downloading a file of a sealed export again makes it unsealed, so seal it again when the copy finishes.
+Clear finished keeps the entries of exports you have not sealed, and such unnamed failures while an export is listed. Remove from list drops the entries of an export but keeps the record of an earlier seal, so sealing it again after another download still lists every sealed file. A record made against a different container than the one in settings is discarded instead. Downloading a file of a sealed export again makes it unsealed, so seal it again when the copy finishes.
 
 ## Troubleshooting
 

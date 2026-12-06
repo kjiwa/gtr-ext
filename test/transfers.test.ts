@@ -324,6 +324,33 @@ describe("export destination", () => {
   });
 });
 
+describe("a stored seal error", () => {
+  const failed = { phase: "failed", error: "The count entered was 2.", files: [], ids: [] };
+
+  async function finishing(name: string) {
+    const fake = fakeExt({ [TRANSFERS_KEY]: { b: entry("b", "download", { phase: "copying" }) }, [SEALS_KEY]: { [KEY]: failed } });
+    await new TransferStore(fake.api.storage.local).finish("b", "done", { name, bytesTotal: 1 });
+    return (fake.store[SEALS_KEY] as Seals)[KEY]!;
+  }
+
+  it("is cleared when a file of the export finishes", async () => {
+    expect((await finishing(part("1-002"))).error).toBeUndefined();
+  });
+
+  it("stays when a file of another export finishes", async () => {
+    expect((await finishing("takeout-20261015T032157Z-1-001.zip")).error).toBe(failed.error);
+  });
+});
+
+describe("failPendingSeals", () => {
+  it("fails only the seals left pending", async () => {
+    const sealed = { phase: "sealed", files: [], ids: [] };
+    const fake = fakeExt({ [SEALS_KEY]: { [KEY]: { phase: "pending", files: [], ids: [] }, other: sealed } });
+    await new TransferStore(fake.api.storage.local).failPendingSeals();
+    expect(fake.store[SEALS_KEY]).toEqual({ [KEY]: { phase: "failed", error: SEAL_INTERRUPTED_MESSAGE, files: [], ids: [] }, other: sealed });
+  });
+});
+
 describe("removeExport", () => {
   const other = "20261015T032157Z";
   const files = [
@@ -346,6 +373,16 @@ describe("removeExport", () => {
 
   it("drops a record that never listed a file", async () => {
     expect(Object.keys(await remove({ phase: "failed", files: [], ids: [], error: "boom" }))).toEqual([other]);
+  });
+
+  it.each([
+    ["acct/new", false],
+    ["acct/box", true],
+    [undefined, true],
+  ])("with %s in settings, keeps a record made in acct/box: %s", async (current, kept) => {
+    const fake = fakeExt({ [TRANSFERS_KEY]: { c: entry("c", part("1-002"), { destination: "acct/new" }) }, [SEALS_KEY]: { [KEY]: { phase: "sealed", files, ids: ["a"], destination: "acct/box" } } });
+    await new TransferStore(fake.api.storage.local).removeExport(KEY, current);
+    expect(KEY in (fake.store[SEALS_KEY] as Seals)).toBe(kept);
   });
 
   it("lists nothing for a kept record, and every sealed file once a file is downloaded again", async () => {

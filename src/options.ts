@@ -20,7 +20,7 @@ const permissionStatus = byId("permission-status");
 const saveStatus = byId("save-status");
 
 function formValues(): Config {
-  return { enabled: false, proxyBase: proxyInput.value.trim(), secret: secretInput.value, sasUrl: sasInput.value.trim(), accessTier: parseAccessTier(tierSelect.value) };
+  return { enabled: false, proxyBase: proxyInput.value.trim(), secret: secretInput.value.trim(), sasUrl: sasInput.value.trim(), accessTier: parseAccessTier(tierSelect.value) };
 }
 
 // An empty notice stays rendered so its live region is announced when it fills.
@@ -129,12 +129,13 @@ function generate(): void {
 
 async function copySecret(): Promise<void> {
   const status = byId("copy-status");
-  if (secretInput.value === "") {
+  const secret = secretInput.value.trim();
+  if (secret === "") {
     status.textContent = "There is no secret to copy.";
     return;
   }
   try {
-    await navigator.clipboard.writeText(secretInput.value);
+    await navigator.clipboard.writeText(secret);
     status.textContent = "Copied.";
   } catch {
     status.textContent = "Copy failed. Show the secret and copy it by hand.";

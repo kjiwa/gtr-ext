@@ -10,6 +10,7 @@ import { announcement, listedCount, sealEnabled, sortTransfers, toExportView, to
 const api = uiExt;
 const switchButton = byId<HTMLButtonElement>("enabled");
 const switchState = byId("switch-state");
+const switchError = byId("switch-error");
 const banner = byId("setup-banner");
 const problemText = byId("setup-problem");
 const heading = byId("title");
@@ -59,6 +60,11 @@ function renderCountField(view: ExportView, describedBy: string, seal: HTMLButto
   input.addEventListener("input", () => {
     listed.set(view.key, input.value);
     seal.disabled = !sealEnabled(view, input.value);
+  });
+  input.addEventListener("keydown", (event) => {
+    if (event.key === "Enter") {
+      seal.click();
+    }
   });
   const label = el("label", undefined, "Files listed by Google Takeout");
   label.htmlFor = input.id;
@@ -250,8 +256,19 @@ function onListClick(event: Event): void {
   }
 }
 
+// Empty, the alert stays rendered so that filling it is announced.
+function showSwitchError(message: string): void {
+  switchError.className = message === "" ? "visually-hidden" : "error-text";
+  switchError.textContent = message;
+}
+
 async function onSwitchClick(): Promise<void> {
-  await saveConfig({ enabled: switchButton.getAttribute("aria-checked") !== "true" }, api);
+  showSwitchError("");
+  try {
+    await saveConfig({ enabled: switchButton.getAttribute("aria-checked") !== "true" }, api);
+  } catch {
+    showSwitchError("Could not save the switch setting, so it has not changed. Try again.");
+  }
 }
 
 function main(): void {
