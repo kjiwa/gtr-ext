@@ -3,7 +3,7 @@ import { describeConnectionResult, proxyOriginPattern, testConnection } from "..
 import { formatBytes, formatSpeed } from "../src/ui/format";
 import { sasExpiryNotice } from "../src/ui/sas-notice";
 import { firstProblem } from "../src/ui/setup";
-import { announcement, exportTitle, phaseLabel, progressFraction, sortTransfers, toExportView, toTransferView } from "../src/ui/transfers-view";
+import { announcement, exportTitle, listedCount, phaseLabel, refusalText, sealEnabled, progressFraction, sortTransfers, toExportView, toTransferView } from "../src/ui/transfers-view";
 import type { ExportSummary, Transfer } from "../src/transfers";
 
 const NOW = Date.parse("2026-01-01T00:00:00Z");
@@ -86,8 +86,8 @@ describe("export view", () => {
     expect(exportTitle("20261399T999999Z")).toBe("Export 20261399T999999Z");
   });
 
-  it("shows count and size and enables sealing when nothing blocks", () => {
-    expect(toExportView(base)).toMatchObject({ countText: "7 files copied", sizeText: "176.7 GiB in total", sealLabel: "Seal", sealDisabled: false, removable: true });
+  it("shows count and size and offers sealing when nothing blocks", () => {
+    expect(toExportView(base)).toMatchObject({ countText: "7 files copied", sizeText: "176.7 GiB in total", sealLabel: "Seal", sealable: true, countField: true, removable: true });
     expect(toExportView(base).noteText).toContain("Google Takeout");
     expect(toExportView({ ...base, fileCount: 1 }).countText).toBe("1 file copied");
   });
@@ -99,17 +99,45 @@ describe("export view", () => {
     [{ kind: "gaps", parts: ["1-002", "3-001"] }, "Missing parts: 1-002, 3-001. Download them first."],
   ] as const)("explains the blocker %o", (blocker, text) => {
     const view = toExportView({ ...base, blocker: blocker as ExportSummary["blocker"] });
-    expect(view.sealDisabled).toBe(true);
+    expect(sealEnabled(view, "7")).toBe(false);
+    expect(view.countField).toBe(true);
     expect(view.noteText).toContain(text);
   });
 
-  it("disables sealing while pending and once sealed", () => {
-    expect(toExportView({ ...base, state: "pending" })).toMatchObject({ stateLabel: "Sealing", sealLabel: "Seal", sealDisabled: true, removable: false });
-    expect(toExportView({ ...base, state: "sealed" })).toMatchObject({ stateLabel: "Sealed", sealLabel: "Sealed", sealDisabled: true, removable: false });
+  it.each([
+    ["7", true],
+    [" 7 ", true],
+    ["", false],
+    ["6", false],
+    ["8", false],
+    ["7.0", false],
+    ["7 files", false],
+  ])("enables Seal for the typed count %j: %s", (typed, enabled) => {
+    expect(sealEnabled(toExportView(base), typed)).toBe(enabled);
   });
 
-  it("keeps sealing enabled after a failure and offers no removal while copying", () => {
-    expect(toExportView({ ...base, error: "boom" })).toMatchObject({ errorText: "boom", sealDisabled: false });
+  it("reads only whole numbers from the count field", () => {
+    expect(listedCount("12")).toBe(12);
+    expect(listedCount("-1")).toBeUndefined();
+    expect(listedCount("1e2")).toBeUndefined();
+  });
+
+  it("says why a count is refused", () => {
+    expect(refusalText({ kind: "count", listed: 8, copied: 7 })).toBe("The count entered was 8, but 7 files are copied. Check the count in Google Takeout, then seal again.");
+    expect(refusalText({ kind: "active", count: 1 })).toBe("Wait for 1 file to finish copying.");
+  });
+
+  it("offers no sealing while pending and once sealed", () => {
+    expect(toExportView({ ...base, state: "pending" })).toMatchObject({ stateLabel: "Sealing", sealLabel: "Seal", sealable: false, countField: false, removable: false });
+    expect(toExportView({ ...base, state: "sealed" })).toMatchObject({ stateLabel: "Sealed", sealLabel: "Sealed", sealable: false, countField: false, removable: false });
+  });
+
+  it("hides a seal error while a blocker shows", () => {
+    expect(toExportView({ ...base, error: "boom", blocker: { kind: "active", count: 1 } }).errorText).toBeUndefined();
+  });
+
+  it("keeps sealing available after a failure and offers no removal while copying", () => {
+    expect(toExportView({ ...base, error: "boom" })).toMatchObject({ errorText: "boom", sealable: true });
     expect(toExportView({ ...base, active: true }).removable).toBe(false);
   });
 });
@@ -121,7 +149,7 @@ describe("destination blocker", () => {
     const note = (destinations: string[]) => toExportView({ ...base, blocker: { kind: "destination", destinations } });
     expect(note(["acct/old"]).noteText).toBe('These files went to "acct/old", not the container in settings. Restore that SAS URL, or download them again.');
     expect(note(["acct/old", "acct/new"]).noteText).toBe('These files are in different containers: "acct/old", "acct/new". Download the ones outside the container in settings again.');
-    expect(note(["acct/old"]).sealDisabled).toBe(true);
+    expect(note(["acct/old"]).sealable).toBe(false);
   });
 });
 

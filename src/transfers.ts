@@ -29,7 +29,7 @@ export interface SealSnapshot {
   destination?: string;
 }
 
-// files and ids describe the last successful seal; both outlive the entries Clear finished removes.
+// files and ids describe the last successful seal; both outlive the entries Clear finished and Remove from list delete.
 export interface Seal extends SealSnapshot {
   phase: "pending" | "sealed" | "failed";
   error?: string;
@@ -38,6 +38,10 @@ export interface Seal extends SealSnapshot {
 export type Seals = Record<string, Seal>;
 
 export type SealBlocker = { kind: "active" | "unfinished"; count: number } | { kind: "unknown" } | { kind: "destination"; destinations: string[] } | { kind: "gaps"; parts: string[] };
+
+export type SealRefusal = SealBlocker | { kind: "count"; listed: number; copied: number };
+
+export type SealStart = { snapshot: SealSnapshot } | { refusal: SealRefusal };
 
 export interface ExportSummary extends Omit<SealSnapshot, "destination"> {
   key: string;
@@ -201,6 +205,17 @@ export function clearableIds(transfers: readonly Transfer[], seals: Seals): stri
 
 type Table = Record<string, Transfer>;
 
+// A record that has listed files stays, so a later seal of the export still lists every sealed file.
+function forgetEntries(seals: Seals, key: string): void {
+  const seal = seals[key];
+  if (seal?.files.length === 0) {
+    delete seals[key];
+  } else if (seal) {
+    seal.phase = "sealed";
+    delete seal.error;
+  }
+}
+
 export async function readTransfers(storage: StorageArea): Promise<Table> {
   const stored = await storage.get(TRANSFERS_KEY);
   return (stored[TRANSFERS_KEY] as Table | undefined) ?? {};
@@ -279,24 +294,30 @@ export class TransferStore {
           delete table[id];
         }
       }
-      delete seals[key];
+      forgetEntries(seals, key);
       await this.storage.set({ [TRANSFERS_KEY]: table, [SEALS_KEY]: seals });
     });
   }
 
   // Checking and marking pending in one queued task keeps two requests from both uploading.
-  beginSeal(key: string, current?: string): Promise<SealSnapshot | undefined> {
+  beginSeal(key: string, listed: number, current?: string): Promise<SealStart | undefined> {
     return this.enqueue(async () => {
       const [table, seals] = [await readTransfers(this.storage), await readSeals(this.storage)];
       const summary = summarizeExports(Object.values(table), seals, current).find((candidate) => candidate.key === key);
-      if (summary?.state !== "open" || summary.blocker) {
+      if (summary?.state !== "open") {
         return undefined;
+      }
+      if (summary.blocker) {
+        return { refusal: summary.blocker };
+      }
+      if (summary.fileCount !== listed) {
+        return { refusal: { kind: "count", listed, copied: summary.fileCount } };
       }
       const previous = seals[key];
       seals[key] = { files: [], ids: [], ...previous, phase: "pending" };
       delete seals[key].error;
       await this.storage.set({ [SEALS_KEY]: seals });
-      return { files: summary.files, ids: summary.ids, ...(current !== undefined && { destination: current }) };
+      return { snapshot: { files: summary.files, ids: summary.ids, ...(current !== undefined && { destination: current }) } };
     });
   }
 

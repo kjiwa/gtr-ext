@@ -5,8 +5,10 @@ import { resolveFilename } from "./filename";
 import { isTakeoutUrl } from "./protocol/takeout";
 import { containerDestination } from "./sas";
 import { putManifest, transload, TransloadError, type TransloadConfig, type TransloadResult } from "./transload";
-import { TransferStore, type TransferPatch } from "./transfers";
+import type { Message } from "./messages";
+import { TransferStore, type SealRefusal, type SealSnapshot, type TransferPatch } from "./transfers";
 import { firstProblem } from "./ui/setup";
+import { exportTitle, files, refusalText } from "./ui/transfers-view";
 
 export interface BackgroundDeps {
   ext: ExtApi;
@@ -37,15 +39,14 @@ function toTransloadError(error: unknown): TransloadError {
   return error instanceof TransloadError ? error : new TransloadError("protocol_error", "The transfer failed unexpectedly. Start the download again in Google Takeout.");
 }
 
-type Message = { type: "cancel" | "dismiss"; id: string } | { type: "seal" | "removeExport"; key: string } | { type: "clearFinished" };
-
 function isMessage(message: unknown): message is Message {
-  const candidate = message as { type?: unknown; id?: unknown; key?: unknown } | null;
+  const candidate = message as { type?: unknown; id?: unknown; key?: unknown; listed?: unknown } | null;
   switch (candidate?.type) {
     case "cancel":
     case "dismiss":
       return typeof candidate.id === "string";
     case "seal":
+      return typeof candidate.key === "string" && typeof candidate.listed === "number";
     case "removeExport":
       return typeof candidate.key === "string";
     default:
@@ -159,31 +160,58 @@ export function createBackground(deps: BackgroundDeps) {
     }
   }
 
-  async function uploadManifest(key: string): Promise<void> {
-    const config = await loadConfig(api);
-    const snapshot = await store.beginSeal(key, containerDestination(config.sasUrl));
-    if (!snapshot) {
-      return;
+  async function notifySeal(key: string, title: string, detail: string): Promise<void> {
+    await notify(`gtr-seal-${key}`, title, `${exportTitle(key)}: ${detail}`);
+  }
+
+  async function failSeal(key: string, reason: string): Promise<void> {
+    await store.failSeal(key, reason);
+    await notifySeal(key, "Export not sealed", reason);
+  }
+
+  // The popup derives blockers itself; only a count it cannot see is recorded.
+  async function refuseSeal(key: string, refusal: SealRefusal): Promise<void> {
+    if (refusal.kind === "count") {
+      await failSeal(key, refusalText(refusal));
+    } else {
+      await notifySeal(key, "Export not sealed", refusalText(refusal));
     }
+  }
+
+  async function uploadManifest(key: string, config: Config, snapshot: SealSnapshot): Promise<void> {
     const problem = firstProblem(validateConfig(config, deps.now()));
     if (problem !== undefined) {
-      await store.failSeal(key, `${problem} Check the extension settings, then seal again.`);
+      await failSeal(key, `${problem} Check the extension settings, then seal again.`);
       return;
     }
     try {
       await deps.putManifest(transloadConfig(config), key, snapshot.files);
       await store.finishSeal(key, snapshot);
+      await notifySeal(key, "Export sealed", `${files(snapshot.files.length)}.`);
     } catch (error) {
-      await store.failSeal(key, error instanceof TransloadError ? error.message : "Sealing failed unexpectedly. Try again.");
+      await failSeal(key, error instanceof TransloadError ? error.message : "Sealing failed unexpectedly. Try again.");
     }
   }
 
-  async function sealExport(key: string): Promise<void> {
+  async function startSeal(key: string, listed: number): Promise<void> {
+    const config = await loadConfig(api);
+    const start = await store.beginSeal(key, listed, containerDestination(config.sasUrl));
+    if (!start) {
+      return;
+    }
+    if ("refusal" in start) {
+      await refuseSeal(key, start.refusal);
+    } else {
+      await uploadManifest(key, config, start.snapshot);
+    }
+  }
+
+  async function sealExport(key: string, listed: number): Promise<void> {
     await ready;
     sealing += 1;
     startKeepalive();
     try {
-      await uploadManifest(key);
+      await startSeal(key, listed);
     } finally {
       sealing -= 1;
       stopKeepaliveIfIdle();
@@ -216,7 +244,7 @@ export function createBackground(deps: BackgroundDeps) {
         void store.dismiss(message.id);
         break;
       case "seal":
-        void sealExport(message.key);
+        void sealExport(message.key, message.listed);
         break;
       case "removeExport":
         void store.removeExport(message.key);

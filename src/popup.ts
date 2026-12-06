@@ -1,10 +1,11 @@
 import { uiExt } from "./browser";
 import { isReady, loadConfig, saveConfig, validateConfig, type Config } from "./config";
 import { clearableIds, readSeals, readTransfers, summarizeExports, type Seals, type Transfer } from "./transfers";
+import type { Message } from "./messages";
 import { containerDestination } from "./sas";
 import { byId, el } from "./ui/dom";
 import { firstProblem } from "./ui/setup";
-import { announcement, sortTransfers, toExportView, toTransferView, type ExportView, type Rendered, type TransferView } from "./ui/transfers-view";
+import { announcement, listedCount, sealEnabled, sortTransfers, toExportView, toTransferView, type ExportView, type Rendered, type TransferView } from "./ui/transfers-view";
 
 const api = uiExt;
 const switchButton = byId<HTMLButtonElement>("enabled");
@@ -18,6 +19,8 @@ const empty = byId("empty");
 const clearButton = byId<HTMLButtonElement>("clear-finished");
 const status = byId("status");
 
+// Typed file counts, kept here because every storage change rebuilds the cards.
+const listed = new Map<string, string>();
 let lastRendered: Rendered | undefined;
 
 function renderSwitch(config: Config, ready: boolean): void {
@@ -41,9 +44,29 @@ function actionButton(action: string, target: string, text: string, label: strin
   return button;
 }
 
+function renderCountField(view: ExportView, describedBy: string, seal: HTMLButtonElement): HTMLElement {
+  const input = el("input", undefined);
+  input.id = `listed-${view.key}`;
+  input.type = "text";
+  input.inputMode = "numeric";
+  input.autocomplete = "off";
+  input.value = listed.get(view.key) ?? "";
+  input.dataset["action"] = "listed";
+  input.dataset["target"] = view.key;
+  input.setAttribute("aria-describedby", describedBy);
+  input.addEventListener("input", () => {
+    listed.set(view.key, input.value);
+    seal.disabled = !sealEnabled(view, input.value);
+  });
+  const label = el("label", undefined, "Files listed by Google Takeout");
+  label.htmlFor = input.id;
+  return el("div", "field", label, input);
+}
+
 function renderExport(view: ExportView): HTMLElement {
   const title = el("h2", "transfer-name", view.title);
   title.tabIndex = -1;
+  title.id = `title-${view.key}`;
   const head = el("div", "transfer-head", title, el("span", "phase", view.stateLabel));
   const meta = el("div", "transfer-meta", el("span", undefined, view.countText), el("span", undefined, view.sizeText));
   const item = el("li", `transfer export ${view.state}`, head, meta);
@@ -55,7 +78,10 @@ function renderExport(view: ExportView): HTMLElement {
     item.append(el("p", "error-text", view.errorText));
   }
   const seal = actionButton("seal", view.key, view.sealLabel, `${view.sealLabel} ${view.title}`, "button primary");
-  seal.disabled = view.sealDisabled;
+  seal.disabled = !sealEnabled(view, listed.get(view.key) ?? "");
+  if (view.countField) {
+    item.append(renderCountField(view, title.id, seal));
+  }
   const actions = el("div", "export-actions", seal);
   if (view.removable) {
     actions.append(actionButton("removeExport", view.key, "Remove from list", `Remove from list: ${view.title}`, "link-button"));
@@ -100,22 +126,40 @@ function renderTransfer(view: TransferView): HTMLElement {
 interface Focus {
   action: string | undefined;
   target: string;
+  selection: [number, number] | undefined;
 }
 
 function currentFocus(): Focus | undefined {
   const active = document.activeElement as HTMLElement | null;
   const target = active?.dataset["target"] ?? active?.closest<HTMLElement>("[data-export]")?.dataset["export"];
-  return target === undefined ? undefined : { action: active?.dataset["action"], target };
+  if (target === undefined) {
+    return undefined;
+  }
+  const selection: [number, number] | undefined = active instanceof HTMLInputElement ? [active.selectionStart ?? 0, active.selectionEnd ?? 0] : undefined;
+  return { action: active?.dataset["action"], target, selection };
 }
 
-// When the focused button is gone or disabled, focus goes to its export's heading, else the page heading.
-function restoreFocus({ action, target }: Focus): void {
-  const button = action === undefined ? null : document.querySelector<HTMLButtonElement>(`[data-action="${action}"][data-target="${CSS.escape(target)}"]`);
-  if (button && !button.disabled) {
-    button.focus();
+// When the focused control is gone or disabled, focus goes to its export's heading, else the page heading.
+function restoreFocus({ action, target, selection }: Focus): void {
+  const control = action === undefined ? null : document.querySelector<HTMLButtonElement | HTMLInputElement>(`[data-action="${action}"][data-target="${CSS.escape(target)}"]`);
+  if (control && !control.disabled) {
+    control.focus();
+    if (selection && control instanceof HTMLInputElement) {
+      control.setSelectionRange(...selection);
+    }
     return;
   }
   (document.querySelector<HTMLElement>(`[data-export="${CSS.escape(target)}"] h2`) ?? heading).focus();
+}
+
+// A count typed for a sealed or removed export must not confirm a later seal.
+function forgetCounts(exports: readonly ExportView[]): void {
+  const unsealed = new Set(exports.filter((view) => view.state !== "sealed").map((view) => view.key));
+  for (const key of listed.keys()) {
+    if (!unsealed.has(key)) {
+      listed.delete(key);
+    }
+  }
 }
 
 function announce(rendered: Rendered): void {
@@ -131,6 +175,7 @@ function renderTransfers(transfers: readonly Transfer[], seals: Seals, destinati
   const now = Date.now();
   const exports = summarizeExports(transfers, seals, destination).map(toExportView);
   const views = sortTransfers(transfers).map((transfer) => toTransferView(transfer, now, exports.length > 0));
+  forgetCounts(exports);
   exportList.replaceChildren(...exports.map(renderExport));
   exportList.hidden = exports.length === 0;
   list.replaceChildren(...views.map(renderTransfer));
@@ -154,11 +199,31 @@ function openSettings(): void {
   void api.runtime.openOptionsPage();
 }
 
+function toMessage(action: string, target: string): Message | undefined {
+  switch (action) {
+    case "cancel":
+    case "dismiss":
+      return { type: action, id: target };
+    case "removeExport":
+      return { type: action, key: target };
+    case "seal": {
+      const count = listedCount(listed.get(target) ?? "");
+      return count === undefined ? undefined : { type: action, key: target, listed: count };
+    }
+    default:
+      return undefined;
+  }
+}
+
+function send(message: Message): void {
+  void api.runtime.sendMessage(message);
+}
+
 function onListClick(event: Event): void {
   const { action, target } = (event.target as HTMLElement).dataset;
-  if (action !== undefined && target !== undefined) {
-    const field = action === "seal" || action === "removeExport" ? "key" : "id";
-    void api.runtime.sendMessage({ type: action, [field]: target });
+  const message = action === undefined || target === undefined ? undefined : toMessage(action, target);
+  if (message) {
+    send(message);
   }
 }
 
@@ -170,7 +235,7 @@ function main(): void {
   switchButton.addEventListener("click", () => void onSwitchClick());
   exportList.addEventListener("click", onListClick);
   list.addEventListener("click", onListClick);
-  clearButton.addEventListener("click", () => void api.runtime.sendMessage({ type: "clearFinished" }));
+  clearButton.addEventListener("click", () => send({ type: "clearFinished" }));
   byId("open-settings").addEventListener("click", openSettings);
   byId("settings").addEventListener("click", openSettings);
   api.storage.onChanged.addListener((_changes, area) => {
